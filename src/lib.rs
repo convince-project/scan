@@ -239,9 +239,9 @@ impl Cli {
             }
             Commands::Trace(mut args) => {
                 let (scan_def, scxml_model) =
-                    load(&self.model, &args.properties, &args.assumes, args.all)?;
+                    load(&self.model, &args.properties, &args.assume, args.all)?;
                 validate_properties(&args.properties, &scxml_model.guarantees)?;
-                validate_properties(&args.assumes, &scxml_model.guarantees)?;
+                validate_properties(&args.assume, &scxml_model.assumes)?;
                 // Reorder properties as they appear in the model
                 args.properties = scxml_model.guarantees.clone();
                 let path = new_traces_dir();
