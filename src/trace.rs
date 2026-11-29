@@ -22,6 +22,9 @@ pub(crate) struct TraceArgs {
     pub(crate) scheduler: Option<CliScheduler>,
     /// Space-separated list of properties to verify while tracing.
     pub(crate) properties: Vec<String>,
+    /// Space-separated list of properties to assume.
+    #[arg(long)]
+    pub(crate) assume: Vec<String>,
     /// Verify all properties found in the model specification while tracing.
     /// It is equivalent to listing all of the properties.
     #[arg(short, long)]

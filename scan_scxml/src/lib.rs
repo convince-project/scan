@@ -26,6 +26,7 @@ pub enum ScxmlScan {
 pub fn load(
     path: &Path,
     properties: &[String],
+    assumes: &[String],
     all_properties: bool,
 ) -> anyhow::Result<(ScxmlScan, ScxmlModel)> {
     let time = std::time::Instant::now();
@@ -35,7 +36,7 @@ pub fn load(
 
     let time = std::time::Instant::now();
     info!(target: "build", "building SCXML model");
-    let (scan, model) = builder::ModelBuilder::build(parser, properties, all_properties)?;
+    let (scan, model) = builder::ModelBuilder::build(parser, properties, assumes, all_properties)?;
     info!("building model completed in {:?}", time.elapsed());
     Ok((scan, model))
 }

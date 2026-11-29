@@ -89,6 +89,7 @@ impl ModelBuilder {
     pub fn build(
         mut parser: Parser,
         properties: &[String],
+        assumes: &[String],
         all_properties: bool,
     ) -> anyhow::Result<(ScxmlScan, ScxmlModel)> {
         // ) -> anyhow::Result<(TransitionSystem, PmtlOracle, ScxmlModel)> {
@@ -130,10 +131,10 @@ impl ModelBuilder {
             .build_ports(&mut parser)
             .context("failed building ports")?;
         model_builder
-            .build_properties(&mut parser, properties, all_properties)
+            .build_predicates(&mut parser)
             .context("failed building properties")?;
 
-        model_builder.build_model(parser)
+        model_builder.build_model(parser, properties, assumes, all_properties)
     }
 
     fn event_index(&mut self, id: &str) -> usize {
@@ -1376,12 +1377,7 @@ impl ModelBuilder {
         Ok(())
     }
 
-    fn build_properties(
-        &mut self,
-        parser: &mut Parser,
-        properties: &[String],
-        all_properties: bool,
-    ) -> anyhow::Result<()> {
+    fn build_predicates(&mut self, parser: &mut Parser) -> anyhow::Result<()> {
         for predicate in parser.properties.predicates.iter() {
             let predicate = expression(
                 predicate,
@@ -1401,16 +1397,16 @@ impl ModelBuilder {
                 bail!("predicate is not a boolean expression");
             }
         }
-        if !all_properties {
-            parser
-                .properties
-                .guarantees
-                .retain(|(name, _)| properties.contains(name));
-        }
         Ok(())
     }
 
-    fn build_model(mut self, parser: Parser) -> anyhow::Result<(ScxmlScan, ScxmlModel)> {
+    fn build_model(
+        mut self,
+        parser: Parser,
+        properties: &[String],
+        assumes: &[String],
+        all_properties: bool,
+    ) -> anyhow::Result<(ScxmlScan, ScxmlModel)> {
         let cs = self.cs.build();
         let mut model = TransitionSystem::new(cs);
         let port_vars = self
@@ -1433,6 +1429,7 @@ impl ModelBuilder {
             .properties
             .guarantees
             .iter()
+            .filter(|(name, _)| all_properties || properties.contains(name))
             .map(|(name, prop)| {
                 if let crate::parser::Property::Pmtl(pmtl_prop) = prop {
                     Some((name.clone(), pmtl_prop.clone()))
@@ -1441,11 +1438,24 @@ impl ModelBuilder {
                 }
             })
             .collect();
-        let assume_names = Vec::new();
+        let pmtl_assumes: Option<(Vec<_>, Vec<_>)> = parser
+            .properties
+            .guarantees
+            .iter()
+            .filter(|(name, _)| assumes.contains(name))
+            .map(|(name, prop)| {
+                if let crate::parser::Property::Pmtl(pmtl_prop) = prop {
+                    Some((name.clone(), pmtl_prop.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let ctlp_properties: Option<(Vec<_>, Vec<_>)> = parser
             .properties
             .guarantees
             .iter()
+            .filter(|(name, _)| all_properties || properties.contains(name))
             .map(|(name, prop)| {
                 if let crate::parser::Property::Ctlp(ctlp_prop) = prop {
                     Some((name.clone(), ctlp_prop.clone()))
@@ -1454,22 +1464,46 @@ impl ModelBuilder {
                 }
             })
             .collect();
+        let ctlp_assumes: Option<(Vec<_>, Vec<_>)> = parser
+            .properties
+            .guarantees
+            .iter()
+            .filter(|(name, _)| assumes.contains(name))
+            .map(|(name, prop)| {
+                if let crate::parser::Property::Ctlp(ctlp_prop) = prop {
+                    Some((name.clone(), ctlp_prop.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let assume_names;
         let guarantee_names;
-        let scan = match (pmtl_properties, ctlp_properties) {
-            (None, None) => bail!("properties not found"),
-            (None, Some((ctlp_guarantee_names, ctlp_guarantees))) => {
-                let assumes = Vec::new();
-                let oracle = CtlpOracle::new(assumes.as_slice(), ctlp_guarantees.as_slice());
+        let scan = match (pmtl_assumes, pmtl_properties, ctlp_assumes, ctlp_properties) {
+            (None, None, None, None) => bail!("properties not found"),
+            (
+                None,
+                None,
+                Some((ctlp_guarantee_names, ctlp_guarantees)),
+                Some((ctlp_assume_names, ctlp_assumes)),
+            ) => {
+                let oracle = CtlpOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
+                assume_names = ctlp_assume_names;
                 guarantee_names = ctlp_guarantee_names;
                 ScxmlScan::Ctlp(Scan::new(model, oracle))
             }
-            (Some((pmtl_guarantee_names, pmtl_guarantees)), None) => {
-                let assumes = Vec::new();
-                let oracle = PmtlOracle::new(assumes.as_slice(), pmtl_guarantees.as_slice());
+            (
+                Some((pmtl_assume_names, pmtl_assumes)),
+                Some((pmtl_guarantee_names, pmtl_guarantees)),
+                None,
+                None,
+            ) => {
+                let oracle = PmtlOracle::new(pmtl_assumes.as_slice(), pmtl_guarantees.as_slice());
+                assume_names = pmtl_assume_names;
                 guarantee_names = pmtl_guarantee_names;
                 ScxmlScan::Pmtl(Scan::new(model, oracle))
             }
-            (Some(_), Some(_)) => bail!("properties have different logics"),
+            _ => bail!("properties have different logics"),
         };
 
         let mut events = Vec::from_iter(self.event_indexes);

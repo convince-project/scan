@@ -258,10 +258,13 @@ impl Cli {
                 json,
             } => {
                 args.validate()?;
-                let (scan_def, scxml_model) = load(&self.model, &args.properties, args.all)?;
+                let (scan_def, scxml_model) =
+                    load(&self.model, &args.properties, &args.assume, args.all)?;
                 validate_properties(&args.properties, &scxml_model.guarantees)?;
+                validate_properties(&args.assume, &scxml_model.assumes)?;
                 // Reorder properties as they appear in the model
                 args.properties = scxml_model.guarantees.clone();
+                args.assume = scxml_model.assumes.clone();
                 match scan_def {
                     ScxmlScan::Pmtl(scan) => {
                         args.run_verification::<_>(model, progress, json, &scan)
@@ -282,14 +285,16 @@ impl Cli {
                 .print(json);
             }
             Commands::Validate => {
-                let (_scan, _scxml_model) = load(&self.model, &[], true)?;
+                let (_scan, _scxml_model) = load(&self.model, &[], &[], true)?;
                 // At this point the model has been validated
                 println!("model '{model}' successfully validated");
             }
             Commands::Trace(mut args) => {
                 args.validate()?;
-                let (scan_def, scxml_model) = load(&self.model, &args.properties, args.all)?;
+                let (scan_def, scxml_model) =
+                    load(&self.model, &args.properties, &args.assume, args.all)?;
                 validate_properties(&args.properties, &scxml_model.guarantees)?;
+                validate_properties(&args.assume, &scxml_model.assumes)?;
                 // Reorder properties as they appear in the model
                 args.properties = scxml_model.guarantees.clone();
                 match scan_def {

@@ -258,8 +258,19 @@ impl TransitionSystem {
         // Initialize oracle with TS initial state
         let labels = Vec::from_iter(run.labels());
         oracle.update_state(&labels);
-
-        while oracle.output_guarantees().any(|b| b.is_none()) {
+        // Run until all guarantees are determined
+        while (oracle
+            .output_guarantees()
+            .any(|guarantee| guarantee.is_none())
+            // Run until all assumes are satisfied
+            || oracle
+                .output_assumes()
+                .any(|assume| assume.is_none()))
+            // Stop if an assume is violated
+            && oracle
+                .output_assumes()
+                .all(|assume| assume.is_none_or(|a| a))
+        {
             bump.reset();
             if !running.load(Ordering::Relaxed) {
                 trace!("run stopped");
@@ -277,8 +288,14 @@ impl TransitionSystem {
                 break;
             }
         }
-        trace!("run complete");
-        Some(Vec::from_iter(oracle.final_output_guarantees()))
+        if oracle.final_output_assumes().all(|assume| assume) {
+            trace!("run complete");
+            let verified = Vec::from_iter(oracle.final_output_guarantees());
+            Some(verified)
+        } else {
+            trace!("run discarded for not satisfying assume");
+            None
+        }
     }
 
     // fn record_trace<'a, T: Tracer<'a>>(&self, mut tracer: T, trace: Trace) {
