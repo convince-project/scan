@@ -1,8 +1,6 @@
-mod numset;
-
-use numset::NumSet;
-use scan_core::{Oracle, OracleTree, Time, TimeRange};
-use std::hash::Hash;
+use rangemap::RangeInclusiveSet;
+use scan_core::{Oracle, OracleTree, Time};
+use std::{hash::Hash, ops::RangeInclusive};
 
 /// A Past-time Metric Temporal Logic (PMTL) formula.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,36 +35,44 @@ where
     V: Clone,
 {
     /// Temporal historical predicate over a formula (with bounds).
-    Historically(Box<Ctlp<V>>, TimeRange),
+    Historically(Box<Ctlp<V>>, RangeInclusive<Time>),
     /// Temporal previously predicate over a formula (with bounds).
-    Once(Box<Ctlp<V>>, TimeRange),
+    Once(Box<Ctlp<V>>, RangeInclusive<Time>),
     /// Temporal since predicate over a formula (with bounds).
-    Since(Box<(Ctlp<V>, Ctlp<V>)>, TimeRange),
+    Since(Box<(Ctlp<V>, Ctlp<V>)>, RangeInclusive<Time>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ValPathCtl {
     // NumSet represents times qt which formula is surely false
-    Historically(Box<ValCtl>, TimeRange, NumSet),
+    Historically(Box<ValCtl>, RangeInclusive<Time>, RangeInclusiveSet<Time>),
     // NumSet represents times qt which formula is surely true
-    Once(Box<ValCtl>, TimeRange, NumSet),
+    Once(Box<ValCtl>, RangeInclusive<Time>, RangeInclusiveSet<Time>),
     // NumSet represents times qt which formula might be satisfied
-    Since(Box<(ValCtl, ValCtl)>, TimeRange, NumSet),
+    Since(
+        Box<(ValCtl, ValCtl)>,
+        RangeInclusive<Time>,
+        RangeInclusiveSet<Time>,
+    ),
 }
 
 impl From<&PathCtl<usize>> for ValPathCtl {
     fn from(value: &PathCtl<usize>) -> Self {
         match value {
-            PathCtl::Historically(pmtl, range) => {
-                ValPathCtl::Historically(Box::new(pmtl.as_ref().into()), *range, NumSet::empty())
-            }
-            PathCtl::Once(pmtl, range) => {
-                ValPathCtl::Once(Box::new(pmtl.as_ref().into()), *range, NumSet::empty())
-            }
+            PathCtl::Historically(pmtl, range) => ValPathCtl::Historically(
+                Box::new(pmtl.as_ref().into()),
+                range.clone(),
+                RangeInclusiveSet::new(),
+            ),
+            PathCtl::Once(pmtl, range) => ValPathCtl::Once(
+                Box::new(pmtl.as_ref().into()),
+                range.clone(),
+                RangeInclusiveSet::new(),
+            ),
             PathCtl::Since(pmtls, range) => ValPathCtl::Since(
                 Box::new(((&pmtls.0).into(), (&pmtls.1).into())),
-                *range,
-                NumSet::empty(),
+                range.clone(),
+                RangeInclusiveSet::new(),
             ),
         }
     }
@@ -76,9 +82,9 @@ impl ValPathCtl {
     // From Ulus 2024: Online monitoring of metric temporal logic using sequential networks. Link: <http://arxiv.org/abs/1901.00175v2>
     pub fn output(&self, time: Time) -> bool {
         match self {
-            ValPathCtl::Historically(_sub, _range, valuation) => !valuation.contains(time),
-            ValPathCtl::Once(_sub, _range, valuation) => valuation.contains(time),
-            ValPathCtl::Since(_subformulae, _range, valuation) => valuation.contains(time),
+            ValPathCtl::Historically(_sub, _range, valuation) => !valuation.contains(&time),
+            ValPathCtl::Once(_sub, _range, valuation) => valuation.contains(&time),
+            ValPathCtl::Since(_subformulae, _range, valuation) => valuation.contains(&time),
         }
     }
 
@@ -87,30 +93,31 @@ impl ValPathCtl {
             ValPathCtl::Historically(sub, range, valuation) => {
                 sub.update_state(state, time);
                 if !sub.output(time) {
-                    *valuation += range.shift(time);
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
             ValPathCtl::Once(sub, range, valuation) => {
                 sub.update_state(state, time);
                 if sub.output(time) {
-                    *valuation += range.shift(time);
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
             ValPathCtl::Since(subformulae, range, valuation) => {
                 let (lhs, rhs) = subformulae.as_mut();
                 // Make sure all subformulae are updated
                 lhs.update_state(state, time);
-                let out_lhs = lhs.output(time);
                 rhs.update_state(state, time);
-                let out_rhs = rhs.output(time);
-                if out_lhs {
-                    if out_rhs {
-                        *valuation += range.shift(time);
-                    }
-                } else if out_rhs {
-                    *valuation = NumSet::from(range.shift(time));
-                } else {
-                    *valuation = NumSet::empty();
+                if !lhs.output(time) {
+                    valuation.clear();
+                }
+                if rhs.output(time) {
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
         }
@@ -121,30 +128,31 @@ impl ValPathCtl {
             ValPathCtl::Historically(sub, range, valuation) => {
                 sub.update_time(time);
                 if !sub.output(time) {
-                    *valuation += range.shift(time);
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
             ValPathCtl::Once(sub, range, valuation) => {
                 sub.update_time(time);
                 if sub.output(time) {
-                    *valuation += range.shift(time);
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
             ValPathCtl::Since(subformulae, range, valuation) => {
                 let (lhs, rhs) = subformulae.as_mut();
                 // Make sure all subformulae are updated
                 lhs.update_time(time);
-                let out_lhs = lhs.output(time);
                 rhs.update_time(time);
-                let out_rhs = rhs.output(time);
-                if out_lhs {
-                    if out_rhs {
-                        *valuation += range.shift(time);
-                    }
-                } else if out_rhs {
-                    *valuation = NumSet::from(range.shift(time));
-                } else {
-                    *valuation = NumSet::empty();
+                if !lhs.output(time) {
+                    valuation.clear();
+                }
+                if rhs.output(time) {
+                    valuation.insert(
+                        range.start().saturating_add(time)..=range.end().saturating_add(time),
+                    );
                 }
             }
         }
@@ -183,15 +191,15 @@ impl ValPathCtl {
         match self {
             // Valuation set of Historically represents the set of time moments in which we know the formula to be false.
             ValPathCtl::Historically(_subformula, _rangee, valuation) => {
-                valuation.contains_unbounded_interval(time).then_some(false)
+                valuation.overlaps(&(time..=Time::MAX)).then_some(false)
             }
             // Valuation set of Previously represents the set of time moments in which we know the formula to be true.
             ValPathCtl::Once(_subformula, _range, valuation) => {
-                valuation.contains_unbounded_interval(time).then_some(true)
+                valuation.overlaps(&(time..=Time::MAX)).then_some(true)
             }
             // Valuation set of Since represents the set of time moments in which we know the formula to be true if its lhs argument is true from then on.
             ValPathCtl::Since(subformulae, _range, valuation) => (valuation
-                .contains_unbounded_interval(time)
+                .overlaps(&(time..=Time::MAX))
                 && matches!(subformulae.0.valuation(), Some(true)))
             .then_some(true),
         }
@@ -523,7 +531,7 @@ mod tests {
 
     #[test]
     fn exist_once() {
-        let formula = Ctlp::Exist(PathCtl::Once(Box::new(Ctlp::Atom(0)), TimeRange::new(..)));
+        let formula = Ctlp::Exist(PathCtl::Once(Box::new(Ctlp::Atom(0)), 0..=Time::MAX));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[false]);
         let mut oracle = initial_oracle.clone();
@@ -560,7 +568,7 @@ mod tests {
     fn exist_historically() {
         let formula = Ctlp::Exist(PathCtl::Historically(
             Box::new(Ctlp::Atom(0)),
-            TimeRange::new(..),
+            0..=Time::MAX,
         ));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[true]);
@@ -596,7 +604,7 @@ mod tests {
 
     #[test]
     fn all_once() {
-        let formula = Ctlp::All(PathCtl::Once(Box::new(Ctlp::Atom(0)), TimeRange::new(..)));
+        let formula = Ctlp::All(PathCtl::Once(Box::new(Ctlp::Atom(0)), 0..=Time::MAX));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[false]);
         let mut oracle = initial_oracle.clone();
@@ -643,7 +651,7 @@ mod tests {
     fn all_historically() {
         let formula = Ctlp::All(PathCtl::Historically(
             Box::new(Ctlp::Atom(0)),
-            TimeRange::new(..),
+            0..=Time::MAX,
         ));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[true]);
@@ -682,9 +690,9 @@ mod tests {
         let formula = Ctlp::All(PathCtl::Historically(
             Box::new(Ctlp::Exist(PathCtl::Once(
                 Box::new(Ctlp::Atom(0)),
-                TimeRange::new(..),
+                0..=Time::MAX,
             ))),
-            TimeRange::new(..),
+            0..=Time::MAX,
         ));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[false]);
@@ -717,9 +725,9 @@ mod tests {
         let formula = Ctlp::Exist(PathCtl::Historically(
             Box::new(Ctlp::All(PathCtl::Once(
                 Box::new(Ctlp::Atom(0)),
-                TimeRange::new(..),
+                0..=Time::MAX,
             ))),
-            TimeRange::new(..),
+            0..=Time::MAX,
         ));
         let mut initial_oracle = CtlpOracle::new(&[], &[formula]);
         initial_oracle.update_state(&[false]);

@@ -1,9 +1,9 @@
-use std::ops::Bound;
+use std::ops::RangeInclusive;
 
 use anyhow::{anyhow, bail};
 use chumsky::{IterParser, Parser, prelude::*, select};
 use logos::Logos;
-use scan_core::{Time, TimeRange};
+use scan_core::Time;
 use scan_ctl::{Ctlp, PathCtl};
 
 #[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
@@ -62,11 +62,11 @@ enum Token {
 
     #[regex(r#"\[[0-9]*:[0-9]*\]"#, |lex| {
         let (lhs, rhs) = lex.slice().strip_circumfix("[", "]").unwrap().split_once(":").unwrap();
-        let lb = lhs.parse::<Time>().map_or(Bound::Included(0), Bound::Included);
-        let ub = rhs.parse::<Time>().map_or(Bound::Unbounded, Bound::Included);
-        TimeRange::new((lb, ub))
+        let lb = lhs.parse::<Time>().unwrap_or(0);
+        let ub = rhs.parse::<Time>().unwrap_or(Time::MAX);
+        lb..=ub
     })]
-    TimeBound(TimeRange),
+    TimeBound(RangeInclusive<Time>),
 
     #[regex(r#"\{[^{}]*\}"#, |lex| lex.slice().strip_circumfix("{", "}").unwrap().trim().to_owned())]
     Predicate(String),
@@ -82,19 +82,21 @@ fn parser<'src>() -> impl Parser<'src, &'src [Token], Ctlp<String>, extra::Err<S
     let once = just(Token::Once)
         .ignore_then(range.or_not())
         .then(ctl_state.clone())
-        .map(|(bounds, ctl)| PathCtl::Once(Box::new(ctl), bounds.unwrap_or_default()))
+        .map(|(bounds, ctl)| PathCtl::Once(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
         .labelled("once");
     let historically = just(Token::Historically)
         .ignore_then(range.or_not())
         .then(ctl_state.clone())
-        .map(|(bounds, ctl)| PathCtl::Historically(Box::new(ctl), bounds.unwrap_or_default()))
+        .map(|(bounds, ctl)| PathCtl::Historically(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
         .labelled("historically");
     let since = ctl_state
         .clone()
         .then_ignore(just(Token::Since))
         .then(range.or_not())
         .then(ctl_state.clone())
-        .map(|((lhs, range), rhs)| PathCtl::Since(Box::new((lhs, rhs)), range.unwrap_or_default()))
+        .map(|((lhs, range), rhs)| {
+            PathCtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
+        })
         .labelled("since");
     let ctl_path = chumsky::recursive::recursive(|ctl_path| {
         choice((once, historically, since))

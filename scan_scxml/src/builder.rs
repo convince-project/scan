@@ -1425,85 +1425,84 @@ impl ModelBuilder {
         model.shrink();
 
         // build properties (same logic)
-        let pmtl_properties: Option<(Vec<_>, Vec<_>)> = parser
+        let (pmtl_guarantee_names, pmtl_guarantees): (Vec<_>, Vec<_>) = parser
             .properties
             .guarantees
             .iter()
-            .filter(|(name, _)| all_properties || properties.contains(name))
-            .map(|(name, prop)| {
-                if let crate::parser::Property::Pmtl(pmtl_prop) = prop {
+            .filter_map(|(name, prop)| {
+                if (all_properties || properties.contains(name))
+                    && let crate::parser::Property::Pmtl(pmtl_prop) = prop
+                {
                     Some((name.clone(), pmtl_prop.clone()))
                 } else {
                     None
                 }
             })
             .collect();
-        let pmtl_assumes: Option<(Vec<_>, Vec<_>)> = parser
+        let (pmtl_assume_names, pmtl_assumes): (Vec<_>, Vec<_>) = parser
             .properties
             .guarantees
             .iter()
-            .filter(|(name, _)| assumes.contains(name))
-            .map(|(name, prop)| {
-                if let crate::parser::Property::Pmtl(pmtl_prop) = prop {
+            .filter_map(|(name, prop)| {
+                if assumes.contains(name)
+                    && let crate::parser::Property::Pmtl(pmtl_prop) = prop
+                {
                     Some((name.clone(), pmtl_prop.clone()))
                 } else {
                     None
                 }
             })
             .collect();
-        let ctlp_properties: Option<(Vec<_>, Vec<_>)> = parser
+        let (ctlp_guarantee_names, ctlp_guarantees): (Vec<_>, Vec<_>) = parser
             .properties
             .guarantees
             .iter()
-            .filter(|(name, _)| all_properties || properties.contains(name))
-            .map(|(name, prop)| {
-                if let crate::parser::Property::Ctlp(ctlp_prop) = prop {
+            .filter_map(|(name, prop)| {
+                if (all_properties || properties.contains(name))
+                    && let crate::parser::Property::Ctlp(ctlp_prop) = prop
+                {
                     Some((name.clone(), ctlp_prop.clone()))
                 } else {
                     None
                 }
             })
             .collect();
-        let ctlp_assumes: Option<(Vec<_>, Vec<_>)> = parser
+        let (ctlp_assume_names, ctlp_assumes): (Vec<_>, Vec<_>) = parser
             .properties
             .guarantees
             .iter()
-            .filter(|(name, _)| assumes.contains(name))
-            .map(|(name, prop)| {
-                if let crate::parser::Property::Ctlp(ctlp_prop) = prop {
+            .filter_map(|(name, prop)| {
+                if assumes.contains(name)
+                    && let crate::parser::Property::Ctlp(ctlp_prop) = prop
+                {
                     Some((name.clone(), ctlp_prop.clone()))
                 } else {
                     None
                 }
             })
             .collect();
-        let assume_names;
-        let guarantee_names;
-        let scan = match (pmtl_assumes, pmtl_properties, ctlp_assumes, ctlp_properties) {
-            (None, None, None, None) => bail!("properties not found"),
-            (
-                None,
-                None,
-                Some((ctlp_guarantee_names, ctlp_guarantees)),
-                Some((ctlp_assume_names, ctlp_assumes)),
-            ) => {
-                let oracle = CtlpOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
-                assume_names = ctlp_assume_names;
-                guarantee_names = ctlp_guarantee_names;
-                ScxmlScan::Ctlp(Scan::new(model, oracle))
-            }
-            (
-                Some((pmtl_assume_names, pmtl_assumes)),
-                Some((pmtl_guarantee_names, pmtl_guarantees)),
-                None,
-                None,
-            ) => {
+        let assumes;
+        let guarantees;
+        let scan = if !pmtl_guarantees.is_empty() {
+            if ctlp_guarantees.is_empty() && ctlp_assumes.is_empty() {
                 let oracle = PmtlOracle::new(pmtl_assumes.as_slice(), pmtl_guarantees.as_slice());
-                assume_names = pmtl_assume_names;
-                guarantee_names = pmtl_guarantee_names;
+                assumes = pmtl_assume_names;
+                guarantees = pmtl_guarantee_names;
                 ScxmlScan::Pmtl(Scan::new(model, oracle))
+            } else {
+                bail!("properties have different logics");
             }
-            _ => bail!("properties have different logics"),
+        } else if !ctlp_guarantees.is_empty() {
+            if pmtl_assumes.is_empty() && pmtl_guarantees.is_empty() {
+                let oracle = CtlpOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
+                assumes = ctlp_assume_names;
+                guarantees = ctlp_guarantee_names;
+                ScxmlScan::Ctlp(Scan::new(model, oracle))
+            } else {
+                bail!("properties have different logics");
+            }
+        } else {
+            bail!("no property found");
         };
 
         let mut events = Vec::from_iter(self.event_indexes);
@@ -1541,8 +1540,8 @@ impl ModelBuilder {
                 int_queues: self.int_queues,
                 events,
                 port_vars,
-                assumes: assume_names,
-                guarantees: guarantee_names,
+                assumes,
+                guarantees,
                 omg_types: parser.types,
                 ports: self.ports.iter().map(|(c, _)| *c).collect(),
             },
