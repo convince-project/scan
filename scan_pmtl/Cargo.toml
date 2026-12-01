@@ -15,4 +15,5 @@ name = "scan_pmtl"  # The name of the target.
 crate-type = ["lib"]  # The crate types to generate.
 
 [dependencies]
+rangemap = "1.9.0"
 smc_scan_core = { version = "0.3.0", path = "../scan_core" }

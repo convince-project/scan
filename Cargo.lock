@@ -1503,14 +1503,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "smc_scan_ctl"
-version = "0.1.0"
-dependencies = [
- "rangemap",
- "smc_scan_core",
-]
-
-[[package]]
 name = "smc_scan_jani"
 version = "0.3.0"
 dependencies = [
@@ -1536,6 +1528,7 @@ dependencies = [
 name = "smc_scan_pmtl"
 version = "0.2.0"
 dependencies = [
+ "rangemap",
  "smc_scan_core",
 ]
 
@@ -1568,7 +1561,6 @@ dependencies = [
  "logos",
  "quick-xml",
  "smc_scan_core",
- "smc_scan_ctl",
  "smc_scan_pmtl",
  "thiserror",
 ]

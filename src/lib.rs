@@ -269,7 +269,7 @@ impl Cli {
                     ScxmlScan::Pmtl(scan) => {
                         args.run_verification::<_>(model, progress, json, &scan)
                     }
-                    ScxmlScan::Ctlp(scan) => match args.scheduler {
+                    ScxmlScan::Ctl(scan) => match args.scheduler {
                         Some(scheduler) => match scheduler {
                             CliScheduler::Uniform => {
                                 args.run_verification::<_>(model, progress, json, &scan)
@@ -301,7 +301,7 @@ impl Cli {
                     ScxmlScan::Pmtl(scan) => {
                         args.trace::<_, TracePrinter>(model, &scan, &scxml_model)?;
                     }
-                    ScxmlScan::Ctlp(_scan) => {
+                    ScxmlScan::Ctl(_scan) => {
                         bail!("tracing not supported on CTLp properties");
                     }
                 }

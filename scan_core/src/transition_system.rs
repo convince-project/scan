@@ -387,12 +387,6 @@ impl TransitionSystem {
                     // Continue execution of same TS and oracle
                     continue;
                 } else if run.is_waiting() {
-                    executions_stack.push((
-                        run.clone(),
-                        amples.clone(),
-                        Vec::new(),
-                        oracle.clone(),
-                    ));
                     run.time_tick();
                     oracle.update_time(run.time());
                     amples

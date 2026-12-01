@@ -1,149 +1,67 @@
-use std::ops::RangeInclusive;
-
 use anyhow::{anyhow, bail};
-use chumsky::{IterParser, Parser, prelude::*, select};
+use chumsky::{Parser, prelude::*, select};
 use logos::Logos;
 use scan_core::Time;
-use scan_ctl::{Ctlp, PathCtl};
+use scan_pmtl::{Ctl, Pmtl};
 
-#[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
-#[logos(skip r"[ \t\n]+")]
-#[logos(error = String)]
-enum Token {
-    #[token("true")]
-    #[token("True")]
-    True,
+use crate::parser::rye::Token;
 
-    #[token("false")]
-    #[token("False")]
-    False,
-
-    #[token("A")]
-    #[token("all")]
-    All,
-
-    #[token("E")]
-    #[token("exist")]
-    Exist,
-
-    #[token("P")]
-    #[token("once")]
-    Once,
-
-    #[token("H")]
-    #[token("historically")]
-    Historically,
-
-    #[token("S")]
-    #[token("since")]
-    Since,
-
-    #[token("&&")]
-    #[token("and")]
-    And,
-
-    #[token("||")]
-    #[token("or")]
-    Or,
-
-    #[token("!")]
-    #[token("not")]
-    Not,
-
-    #[token("->")]
-    #[token("implies")]
-    Implies,
-
-    #[token("(")]
-    LParen,
-
-    #[token(")")]
-    RParen,
-
-    #[regex(r#"\[[0-9]*:[0-9]*\]"#, |lex| {
-        let (lhs, rhs) = lex.slice().strip_circumfix("[", "]").unwrap().split_once(":").unwrap();
-        let lb = lhs.parse::<Time>().unwrap_or(0);
-        let ub = rhs.parse::<Time>().unwrap_or(Time::MAX);
-        lb..=ub
-    })]
-    TimeBound(RangeInclusive<Time>),
-
-    #[regex(r#"\{[^{}]*\}"#, |lex| lex.slice().strip_circumfix("{", "}").unwrap().trim().to_owned())]
-    Predicate(String),
-}
-
-fn parser<'src>() -> impl Parser<'src, &'src [Token], Ctlp<String>, extra::Err<Simple<'src, Token>>>
+fn parser<'src>() -> impl Parser<'src, &'src [Token], Ctl<String>, extra::Err<Simple<'src, Token>>>
 {
-    let mut ctl_state = Recursive::declare();
-
     let range = select! {
         Token::TimeBound(range) => range,
     };
+    let mut ctl_path = Recursive::declare();
+    let mut ctl = Recursive::declare();
     let once = just(Token::Once)
         .ignore_then(range.or_not())
-        .then(ctl_state.clone())
-        .map(|(bounds, ctl)| PathCtl::Once(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
+        .then(ctl_path.clone())
+        .map(|(bounds, pmtl)| Pmtl::Once(Box::new(pmtl), bounds.unwrap_or(0..=Time::MAX)))
         .labelled("once");
     let historically = just(Token::Historically)
         .ignore_then(range.or_not())
-        .then(ctl_state.clone())
-        .map(|(bounds, ctl)| PathCtl::Historically(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
+        .then(ctl_path.clone())
+        .map(|(bounds, pmtl)| Pmtl::Historically(Box::new(pmtl), bounds.unwrap_or(0..=Time::MAX)))
         .labelled("historically");
-    let since = ctl_state
+    let since = ctl_path
         .clone()
         .then_ignore(just(Token::Since))
         .then(range.or_not())
-        .then(ctl_state.clone())
+        .then(ctl_path.clone())
         .map(|((lhs, range), rhs)| {
-            PathCtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
+            Pmtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
         })
         .labelled("since");
-    let ctl_path = chumsky::recursive::recursive(|ctl_path| {
-        choice((once, historically, since))
-            .or(ctl_path.delimited_by(just(Token::LParen), just(Token::RParen)))
-    })
-    .labelled("path formula");
-
-    let all = just(Token::All)
-        .ignore_then(ctl_path.clone())
-        .map(Ctlp::All)
-        .labelled("universal quantifier");
-    let exists = just(Token::Exist)
-        .ignore_then(ctl_path)
-        .map(Ctlp::Exist)
-        .labelled("existential quantifier");
-    let atom = select! {
-        Token::Predicate(pred) => Ctlp::Atom(pred),
-        Token::True => Ctlp::True,
-        Token::False => Ctlp::False,
+    let pmtl_atom = select! {
+        Token::True => Pmtl::True,
+        Token::False => Pmtl::False,
     }
     .labelled("atomic predicate")
-    .or(ctl_state
+    .or(ctl_path
         .clone()
         .delimited_by(just(Token::LParen), just(Token::RParen)))
-    .or(choice((all, exists)));
+    .or(ctl.clone().map(Pmtl::Atom));
     let not = just(Token::Not)
         .ignored()
         .repeated()
         .at_least(1)
-        .foldr(atom.clone(), |_, ctl| Ctlp::Not(Box::new(ctl)))
+        .foldr(pmtl_atom.clone(), |_, pmtl| Pmtl::Not(Box::new(pmtl)))
         .labelled("negation")
-        .or(atom);
-    let unary = not;
-    let conjunction = unary
+        .or(pmtl_atom);
+    let conjunction = not
         .clone()
         .separated_by(just(Token::And))
         .at_least(2)
-        .collect::<Box<[Ctlp<_>]>>()
-        .map(Ctlp::And)
+        .collect::<Box<[Pmtl<_>]>>()
+        .map(Pmtl::And)
         .labelled("conjunction")
-        .or(unary);
+        .or(not);
     let disjunction = conjunction
         .clone()
         .separated_by(just(Token::Or))
         .at_least(2)
-        .collect::<Box<[Ctlp<_>]>>()
-        .map(Ctlp::Or)
+        .collect::<Box<[Pmtl<_>]>>()
+        .map(Pmtl::Or)
         .labelled("disjunction")
         .or(conjunction);
     let implication = disjunction
@@ -152,16 +70,33 @@ fn parser<'src>() -> impl Parser<'src, &'src [Token], Ctlp<String>, extra::Err<S
             just(Token::Implies)
                 .ignore_then(disjunction.clone())
                 .repeated(),
-            |lhs, rhs| Ctlp::Implies(Box::new((lhs, rhs))),
+            |lhs, rhs| Pmtl::Implies(Box::new((lhs, rhs))),
         )
         .labelled("implication")
         .or(disjunction);
-    ctl_state.define({ implication.labelled("state formula") });
 
-    ctl_state.then_ignore(end())
+    let all = just(Token::All)
+        .ignore_then(ctl_path.clone())
+        .map(|pmtl| Ctl::All(Box::new(pmtl)))
+        .labelled("universal quantifier");
+    let exist = just(Token::Exist)
+        .ignore_then(ctl_path.clone())
+        .map(|pmtl| Ctl::Exist(Box::new(pmtl)))
+        .labelled("existential quantifier");
+    let ctl_atom = select! {
+        Token::Predicate(atom) => Ctl::Atom(atom),
+    }
+    .or(ctl
+        .clone()
+        .delimited_by(just(Token::LParen), just(Token::RParen)));
+
+    ctl_path.define(choice((implication, once, historically, since)));
+    // .labelled("path formula");
+    ctl.define(choice((all, exist, ctl_atom)));
+    choice((ctl, ctl_path.map(|pmtl| Ctl::All(Box::new(pmtl))))).then_ignore(end())
 }
 
-pub fn parse(input: &str) -> anyhow::Result<Ctlp<String>> {
+pub fn parse(input: &str) -> anyhow::Result<Ctl<String>> {
     //creates a lexer instance from the input
     let lexer = Token::lexer(input);
 

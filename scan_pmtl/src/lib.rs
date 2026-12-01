@@ -5,6 +5,8 @@
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]
 
+mod ctl;
 mod oracle;
 
+pub use ctl::{Ctl, CtlOracle};
 pub use oracle::{Pmtl, PmtlOracle};

@@ -13,14 +13,13 @@ use std::path::Path;
 pub use builder::ScxmlModel;
 use log::info;
 pub use scan_core::Scan;
-use scan_ctl::CtlpOracle;
-use scan_pmtl::PmtlOracle;
+use scan_pmtl::{CtlOracle, PmtlOracle};
 pub use tracer::TracePrinter;
 
 #[derive(Debug, Clone)]
 pub enum ScxmlScan {
     Pmtl(Scan<PmtlOracle>),
-    Ctlp(Scan<CtlpOracle>),
+    Ctl(Scan<CtlOracle>),
 }
 
 pub fn load(

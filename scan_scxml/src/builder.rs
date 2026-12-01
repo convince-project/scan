@@ -14,8 +14,7 @@ use anyhow::{Context, anyhow, bail};
 use boa_interner::Interner;
 use log::{info, trace, warn};
 use scan_core::{channel_system::*, *};
-use scan_ctl::CtlpOracle;
-use scan_pmtl::PmtlOracle;
+use scan_pmtl::{CtlOracle, PmtlOracle};
 use std::collections::{BTreeMap, BTreeSet};
 
 // TODO:
@@ -1459,7 +1458,7 @@ impl ModelBuilder {
             .iter()
             .filter_map(|(name, prop)| {
                 if (all_properties || properties.contains(name))
-                    && let crate::parser::Property::Ctlp(ctlp_prop) = prop
+                    && let crate::parser::Property::Ctl(ctlp_prop) = prop
                 {
                     Some((name.clone(), ctlp_prop.clone()))
                 } else {
@@ -1473,7 +1472,7 @@ impl ModelBuilder {
             .iter()
             .filter_map(|(name, prop)| {
                 if assumes.contains(name)
-                    && let crate::parser::Property::Ctlp(ctlp_prop) = prop
+                    && let crate::parser::Property::Ctl(ctlp_prop) = prop
                 {
                     Some((name.clone(), ctlp_prop.clone()))
                 } else {
@@ -1494,10 +1493,10 @@ impl ModelBuilder {
             }
         } else if !ctlp_guarantees.is_empty() {
             if pmtl_assumes.is_empty() && pmtl_guarantees.is_empty() {
-                let oracle = CtlpOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
+                let oracle = CtlOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
                 assumes = ctlp_assume_names;
                 guarantees = ctlp_guarantee_names;
-                ScxmlScan::Ctlp(Scan::new(model, oracle))
+                ScxmlScan::Ctl(Scan::new(model, oracle))
             } else {
                 bail!("properties have different logics");
             }

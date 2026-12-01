@@ -1,15 +1,15 @@
-use std::ops::Bound;
+use std::ops::RangeInclusive;
 
 use anyhow::{anyhow, bail};
 use chumsky::{IterParser, Parser, prelude::*, select};
 use logos::Logos;
-use scan_core::TimeRange;
+use scan_core::Time;
 use scan_pmtl::Pmtl;
 
 #[derive(Logos, Debug, PartialEq, Eq, Hash, Clone)]
 #[logos(skip r"[ \t\n]+")]
 #[logos(error = String)]
-pub enum Token {
+pub(crate) enum Token {
     #[token("true")]
     #[token("True")]
     True,
@@ -17,6 +17,14 @@ pub enum Token {
     #[token("false")]
     #[token("False")]
     False,
+
+    #[token("A")]
+    #[token("all")]
+    All,
+
+    #[token("E")]
+    #[token("exist")]
+    Exist,
 
     #[token("P")]
     #[token("once")]
@@ -52,102 +60,88 @@ pub enum Token {
     #[token(")")]
     RParen,
 
-    #[token("[")]
-    BracketOpen,
+    #[regex(r#"\[[0-9]*:[0-9]*\]"#, |lex| {
+        let (lhs, rhs) = lex.slice().strip_circumfix("[", "]").unwrap().split_once(":").unwrap();
+        let lb = lhs.parse::<Time>().unwrap_or(0);
+        let ub = rhs.parse::<Time>().unwrap_or(Time::MAX);
+        lb..=ub
+    })]
+    TimeBound(RangeInclusive<Time>),
 
-    #[token("]")]
-    BracketClose,
-
-    // #[token(",")]
-    // Comma,
-    #[token(":")]
-    Colon,
-
-    #[regex("[0-9]+", |lex| lex.slice().parse::<usize>().unwrap())]
-    Integer(usize),
-
-    #[regex(r#"\{[^{}]*\}"#, |lex| lex.slice().strip_prefix("{").unwrap().strip_suffix("}").unwrap().trim().to_owned())]
+    #[regex(r#"\{[^{}]*\}"#, |lex| lex.slice().strip_circumfix("{", "}").unwrap().trim().to_owned())]
     Predicate(String),
 }
 
-fn parser<'src>() -> impl Parser<'src, &'src [Token], Pmtl<String>, extra::Err<Simple<'src, Token>>>
-{
-    let integer = select! {
-        Token::Integer(n) => n as u32,
+pub(super) fn parser<'src>()
+-> impl Parser<'src, &'src [Token], Pmtl<String>, extra::Err<Simple<'src, Token>>> + Clone {
+    let range = select! {
+        Token::TimeBound(range) => range,
     };
-
-    let bounds = just(Token::BracketOpen)
-        .ignore_then(
-            integer
-                .or_not()
-                .map(|p| p.map(Bound::Included).unwrap_or(Bound::Unbounded)),
-        )
-        .then_ignore(just(Token::Colon))
-        .then(
-            integer
-                .or_not()
-                .map(|p| p.map(Bound::Included).unwrap_or(Bound::Unbounded)),
-        )
-        .then_ignore(just(Token::BracketClose));
-
-    recursive(|p| {
-        let atom = {
-            let parenthesized = p
-                .clone()
-                .delimited_by(just(Token::LParen), just(Token::RParen));
-
-            let predicate = select! {
-                Token::Predicate(pred) => Pmtl::Atom(pred),
-                Token::True => Pmtl::True,
-                Token::False => Pmtl::False,
-            };
-
-            parenthesized.or(predicate)
-        };
-
-        let unary = just(Token::Not)
-            .or(just(Token::Once))
-            .or(just(Token::Historically))
-            .repeated()
-            .foldr(atom, |op, rhs| match op {
-                Token::Not => Pmtl::Not(Box::new(rhs)),
-                Token::Once => Pmtl::Once(Box::new(rhs), TimeRange::new(..)),
-                Token::Historically => Pmtl::Historically(Box::new(rhs), TimeRange::new(..)),
-                _ => unreachable!(),
-            });
-
-        let temp_unary = just(Token::Once)
-            .or(just(Token::Historically))
-            .then(bounds.clone())
-            .repeated()
-            .foldr(unary, |(op, (l, u)), rhs| match op {
-                Token::Once => Pmtl::Once(Box::new(rhs), TimeRange::new((l, u))),
-                Token::Historically => Pmtl::Historically(Box::new(rhs), TimeRange::new((l, u))),
-                _ => unreachable!(),
-            });
-
-        let binary = temp_unary.clone().foldl(
-            just(Token::And)
-                .or(just(Token::Or))
-                .or(just(Token::Implies))
-                .or(just(Token::Since))
-                .then(temp_unary)
+    let mut pmtl_parser = Recursive::declare();
+    let once = just(Token::Once)
+        .ignore_then(range.or_not())
+        .then(pmtl_parser.clone())
+        .map(|(bounds, ctl)| Pmtl::Once(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
+        .labelled("once");
+    let historically = just(Token::Historically)
+        .ignore_then(range.or_not())
+        .then(pmtl_parser.clone())
+        .map(|(bounds, ctl)| Pmtl::Historically(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
+        .labelled("historically");
+    let since = pmtl_parser
+        .clone()
+        .then_ignore(just(Token::Since))
+        .then(range.or_not())
+        .then(pmtl_parser.clone())
+        .map(|((lhs, range), rhs)| {
+            Pmtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
+        })
+        .labelled("since");
+    let atom = select! {
+        Token::Predicate(pred) => Pmtl::Atom(pred),
+        Token::True => Pmtl::True,
+        Token::False => Pmtl::False,
+    }
+    .labelled("atomic predicate")
+    .or(pmtl_parser
+        .clone()
+        .delimited_by(just(Token::LParen), just(Token::RParen)));
+    let not = just(Token::Not)
+        .ignored()
+        .repeated()
+        .at_least(1)
+        .foldr(atom.clone(), |_, ctl| Pmtl::Not(Box::new(ctl)))
+        .labelled("negation")
+        .or(atom);
+    let conjunction = not
+        .clone()
+        .separated_by(just(Token::And))
+        .at_least(2)
+        .collect::<Box<[Pmtl<_>]>>()
+        .map(Pmtl::And)
+        .labelled("conjunction")
+        .or(not);
+    let disjunction = conjunction
+        .clone()
+        .separated_by(just(Token::Or))
+        .at_least(2)
+        .collect::<Box<[Pmtl<_>]>>()
+        .map(Pmtl::Or)
+        .labelled("disjunction")
+        .or(conjunction);
+    let implication = disjunction
+        .clone()
+        .foldl(
+            just(Token::Implies)
+                .ignore_then(disjunction.clone())
                 .repeated(),
-            |lhs, (op, rhs)| match op {
-                Token::And => Pmtl::And(Box::new([lhs, rhs])),
-                Token::Or => Pmtl::Or(Box::new([lhs, rhs])),
-                Token::Implies => Pmtl::Implies(Box::new((lhs, rhs))),
-                Token::Since => Pmtl::Since(Box::new((lhs, rhs)), TimeRange::new(..)),
-                _ => unreachable!(),
-            },
-        );
-
-        binary.clone().foldl(
-            just(Token::Since).then(bounds).then(binary).repeated(),
-            |lhs, ((_op, (l, u)), rhs)| Pmtl::Since(Box::new((lhs, rhs)), TimeRange::new((l, u))),
+            |lhs, rhs| Pmtl::Implies(Box::new((lhs, rhs))),
         )
-    })
-    .then_ignore(end())
+        .labelled("implication")
+        .or(disjunction);
+    pmtl_parser.define(choice((implication, historically, once, since)));
+
+    pmtl_parser.then_ignore(end())
 }
 
 pub fn parse(input: &str) -> anyhow::Result<Pmtl<String>> {
@@ -174,7 +168,7 @@ pub fn parse(input: &str) -> anyhow::Result<Pmtl<String>> {
 
 #[cfg(test)]
 mod test {
-    use scan_core::TimeRange;
+    use scan_core::Time;
     use scan_pmtl::*;
 
     use super::parse;
@@ -200,7 +194,7 @@ mod test {
         let once = parse("P[0:1] { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Once(..)));
         if let Pmtl::Once(atom, range) = once {
-            assert_eq!(range, TimeRange::new(0u32..=1));
+            assert_eq!(range, 0u32..=1);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -215,7 +209,7 @@ mod test {
         let once = parse("P[1:] { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Once(..)));
         if let Pmtl::Once(atom, range) = once {
-            assert_eq!(range, TimeRange::new(1..));
+            assert_eq!(range, 1..=Time::MAX);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -230,7 +224,7 @@ mod test {
         let once = parse("H[0:1] { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Historically(..)));
         if let Pmtl::Historically(atom, range) = once {
-            assert_eq!(range, TimeRange::new(0..=1));
+            assert_eq!(range, 0..=1);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -245,7 +239,7 @@ mod test {
         let once = parse("H[:1] { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Historically(..)));
         if let Pmtl::Historically(atom, range) = once {
-            assert_eq!(range, TimeRange::new(..=1));
+            assert_eq!(range, 0..=1);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -260,7 +254,7 @@ mod test {
         let once = parse("P { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Once(..)));
         if let Pmtl::Once(atom, range) = once {
-            assert_eq!(range, TimeRange::new(..));
+            assert_eq!(range, 0..=Time::MAX);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -275,7 +269,7 @@ mod test {
         let once = parse("H { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Historically(..)));
         if let Pmtl::Historically(atom, range) = once {
-            assert_eq!(range, TimeRange::new(..));
+            assert_eq!(range, 0..=Time::MAX);
             assert!(matches!(*atom, Pmtl::Atom(_)));
             if let Pmtl::Atom(pred) = *atom {
                 assert_eq!(pred, "var > 10".to_string());
@@ -290,10 +284,10 @@ mod test {
         let historically = parse("H[0:1] P[2:3] { var > 10 }").expect("parse formula");
         assert!(matches!(historically, Pmtl::Historically(..)));
         if let Pmtl::Historically(once, range) = historically {
-            assert_eq!(range, TimeRange::new(0..=1));
+            assert_eq!(range, 0..=1);
             assert!(matches!(*once, Pmtl::Once(..)));
             if let Pmtl::Once(_, range) = *once {
-                assert_eq!(range, TimeRange::new(2..=3));
+                assert_eq!(range, 2..=3);
             }
         } else {
             unreachable!();
@@ -305,10 +299,10 @@ mod test {
         let once = parse("P[2:3] H[:1] { var > 10 }").expect("parse formula");
         assert!(matches!(once, Pmtl::Once(..)));
         if let Pmtl::Once(historically, range) = once {
-            assert_eq!(range, TimeRange::new(2..=3));
+            assert_eq!(range, 2..=3);
             assert!(matches!(*historically, Pmtl::Historically(..)));
             if let Pmtl::Historically(_, range) = *historically {
-                assert_eq!(range, TimeRange::new(..=1));
+                assert_eq!(range, 0..=1);
             }
         } else {
             unreachable!();
@@ -321,7 +315,7 @@ mod test {
             parse("not { var > 10 } since[2:10] { other_var == 1 }").expect("parse formula");
         assert!(matches!(since, Pmtl::Since(..)));
         if let Pmtl::Since(args, range) = since {
-            assert_eq!(range, TimeRange::new(2..=10));
+            assert_eq!(range, 2..=10);
             let (lhs, rhs) = *args;
             assert!(matches!(lhs, Pmtl::Not(_)));
             assert!(matches!(rhs, Pmtl::Atom(_)));
