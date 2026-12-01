@@ -1,7 +1,7 @@
 use scan_core::{Oracle, OracleTree, Time};
 
 use crate::Pmtl;
-use crate::oracle::ValPmtl;
+use crate::pmtl::ValPmtl;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Ctl<V>

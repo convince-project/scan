@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod ctl;
-mod oracle;
+mod pmtl;
 
 pub use ctl::{Ctl, CtlOracle};
-pub use oracle::{Pmtl, PmtlOracle};
+pub use pmtl::{Pmtl, PmtlOracle};
