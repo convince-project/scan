@@ -458,7 +458,7 @@ where
     type Output = Self;
 
     fn bitor(mut self, mut rhs: Self) -> Self::Output {
-        if let BooleanExpr::And(ref mut exprs) = self {
+        if let BooleanExpr::Or(ref mut exprs) = self {
             if let BooleanExpr::Or(rhs_exprs) = rhs {
                 exprs.extend(rhs_exprs);
             } else {
