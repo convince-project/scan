@@ -66,6 +66,6 @@ Formulae are formed by atomic predicates, Boolean constants (`true` and `false`)
 - `->` Boolean implication (if ... then ...);
 - `S[a:b]` temporal Since (with optional time bounds);
 - `H[a:b]` temporal Historically (with optional time bounds);
-- `O[a:b]` temporal Once (with optional time bounds).
+- `P[a:b]` temporal Once (with optional time bounds).
 
 For example, `H ({ battery < 30 } S { alarm })` is a well-formed formula.
