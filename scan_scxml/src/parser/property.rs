@@ -5,7 +5,7 @@ use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use log::{error, info, trace};
 use quick_xml::{Reader, XmlVersion, events::Event};
-use scan_pmtl::{Ctl, Pmtl};
+use scan_pmtl::Pmtl;
 use std::{collections::BTreeMap, io::BufRead};
 
 const TAG_PORTS: &str = "ports";
@@ -19,7 +19,6 @@ const TAG_EVENT_VAR: &str = "event_var";
 const ATTR_ORIGIN: &str = "origin";
 const ATTR_LOGIC: &str = "logic";
 const PMTL: &str = "pmtl";
-const CTLP: &str = "ctlp";
 
 #[derive(Debug, Clone)]
 enum PropertyTag {
@@ -54,7 +53,6 @@ impl From<&PropertyTag> for &'static str {
 #[derive(Debug, Clone)]
 pub enum Property {
     Pmtl(Pmtl<usize>),
-    Ctl(Ctl<usize>),
 }
 
 #[derive(Debug, Clone)]
@@ -238,19 +236,6 @@ impl Properties {
                             let expr = attrs[ATTR_EXPR].as_str();
                             let logic = attrs.get(ATTR_LOGIC).map_or(PMTL, |v| v.as_str());
                             let property = match logic {
-                                CTLP => {
-                                    let formula = super::rye_ctl::parse(expr)
-                                        .with_context(|| {
-                                            format!("failed to parse '{expr}' Rye expression in property {id}")
-                                        })?;
-                                    let ctl = parse_predicates_ctl(
-                                        formula,
-                                        &mut self.predicates,
-                                        interner,
-                                    )
-                                    .with_context(|| format!("failed to parse predicates in Rye expression in property {id}"))?;
-                                    Property::Ctl(ctl)
-                                }
                                 PMTL => {
                                     let formula = super::rye::parse(expr)
                                         .with_context(|| {
@@ -369,70 +354,5 @@ fn parse_predicates_pmtl(
                 range,
             ))
         }
-    }
-}
-
-fn parse_predicates_ctl_path(
-    formula: Pmtl<Ctl<String>>,
-    predicates: &mut Vec<boa_ast::Expression>,
-    interner: &mut Interner,
-) -> anyhow::Result<Pmtl<Ctl<usize>>> {
-    match formula {
-        Pmtl::True => Ok(Pmtl::True),
-        Pmtl::False => Ok(Pmtl::False),
-        Pmtl::Atom(expr) => parse_predicates_ctl(expr, predicates, interner).map(Pmtl::Atom),
-        Pmtl::And(vec) => vec
-            .into_iter()
-            .map(|f| parse_predicates_ctl_path(f, predicates, interner))
-            .collect::<Result<Box<[_]>, _>>()
-            .map(Pmtl::And),
-        Pmtl::Or(vec) => vec
-            .into_iter()
-            .map(|f| parse_predicates_ctl_path(f, predicates, interner))
-            .collect::<Result<Box<[_]>, _>>()
-            .map(Pmtl::Or),
-        Pmtl::Not(pmtl) => {
-            parse_predicates_ctl_path(*pmtl, predicates, interner).map(|f| Pmtl::Not(Box::new(f)))
-        }
-        Pmtl::Implies(args) => {
-            let (lhs, rhs) = *args;
-            Ok(Pmtl::Implies(Box::new((
-                parse_predicates_ctl_path(lhs, predicates, interner)?,
-                parse_predicates_ctl_path(rhs, predicates, interner)?,
-            ))))
-        }
-        Pmtl::Historically(pmtl, range) => parse_predicates_ctl_path(*pmtl, predicates, interner)
-            .map(|f| Pmtl::Historically(Box::new(f), range)),
-        Pmtl::Once(pmtl, range) => parse_predicates_ctl_path(*pmtl, predicates, interner)
-            .map(|f| Pmtl::Once(Box::new(f), range)),
-        Pmtl::Since(args, range) => {
-            let (lhs, rhs) = *args;
-            Ok(Pmtl::Since(
-                Box::new((
-                    parse_predicates_ctl_path(lhs, predicates, interner)?,
-                    parse_predicates_ctl_path(rhs, predicates, interner)?,
-                )),
-                range,
-            ))
-        }
-    }
-}
-
-fn parse_predicates_ctl(
-    formula: Ctl<String>,
-    predicates: &mut Vec<boa_ast::Expression>,
-    interner: &mut Interner,
-) -> anyhow::Result<Ctl<usize>> {
-    match formula {
-        Ctl::Atom(expr) => {
-            let pred = ecmascript(&expr, &Scope::new_global(), interner)?;
-            let idx = predicates.len();
-            predicates.push(pred);
-            Ok(Ctl::Atom(idx))
-        }
-        Ctl::Exist(path_ctl) => parse_predicates_ctl_path(*path_ctl, predicates, interner)
-            .map(|pmtl| Ctl::Exist(Box::new(pmtl))),
-        Ctl::All(path_ctl) => parse_predicates_ctl_path(*path_ctl, predicates, interner)
-            .map(|pmtl| Ctl::All(Box::new(pmtl))),
     }
 }

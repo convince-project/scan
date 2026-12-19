@@ -2,8 +2,6 @@ use rangemap::RangeInclusiveSet;
 use scan_core::{Oracle, Time};
 use std::{hash::Hash, ops::RangeInclusive};
 
-use crate::ctl::ValCtl;
-
 /// A Past-time Metric Temporal Logic (PMTL) formula.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Pmtl<V>
@@ -30,38 +28,6 @@ where
     Once(Box<Pmtl<V>>, RangeInclusive<Time>),
     /// Temporal since predicate over a formula (with bounds).
     Since(Box<(Pmtl<V>, Pmtl<V>)>, RangeInclusive<Time>),
-}
-
-impl<V> Pmtl<V>
-where
-    V: Clone,
-{
-    pub fn map<W: Clone, T: Fn(&V) -> W>(&self, f: &T) -> Pmtl<W> {
-        match self {
-            Pmtl::True => Pmtl::True,
-            Pmtl::False => Pmtl::False,
-            Pmtl::Atom(atom) => Pmtl::Atom(f(atom)),
-            Pmtl::And(val_pmtls) => Pmtl::And(val_pmtls.iter().map(|pmtl| pmtl.map(f)).collect()),
-            Pmtl::Or(val_pmtls) => Pmtl::Or(val_pmtls.iter().map(|pmtl| pmtl.map(f)).collect()),
-            Pmtl::Not(val_pmtl) => Pmtl::Not(Box::new(val_pmtl.map(f))),
-            Pmtl::Implies(val_pmtls) => {
-                let lhs = val_pmtls.0.map(f);
-                let rhs = val_pmtls.1.map(f);
-                Pmtl::Implies(Box::new((lhs, rhs)))
-            }
-            Pmtl::Historically(val_pmtl, time_range) => {
-                Pmtl::Historically(Box::new(val_pmtl.map(f)), time_range.clone())
-            }
-            Pmtl::Once(val_pmtl, time_range) => {
-                Pmtl::Once(Box::new(val_pmtl.map(f)), time_range.clone())
-            }
-            Pmtl::Since(val_pmtls, time_range) => {
-                let lhs = val_pmtls.0.map(f);
-                let rhs = val_pmtls.1.map(f);
-                Pmtl::Since(Box::new((lhs, rhs)), time_range.clone())
-            }
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,41 +110,6 @@ impl<V: Clone> ValPmtl<V> {
             ValPmtl::Historically(_sub, _range, valuation) => !valuation.contains(&time),
             ValPmtl::Once(_sub, _range, valuation) => valuation.contains(&time),
             ValPmtl::Since(_subformulae, _range, valuation) => valuation.contains(&time),
-        }
-    }
-
-    pub fn map<W: Clone, T: Fn(&V) -> W>(&self, f: &T) -> ValPmtl<W> {
-        match self {
-            ValPmtl::True => ValPmtl::True,
-            ValPmtl::False => ValPmtl::False,
-            ValPmtl::Atom(atom, b) => ValPmtl::Atom(f(atom), *b),
-            ValPmtl::And(val_pmtls) => {
-                ValPmtl::And(val_pmtls.iter().map(|pmtl| pmtl.map(f)).collect())
-            }
-            ValPmtl::Or(val_pmtls) => {
-                ValPmtl::Or(val_pmtls.iter().map(|pmtl| pmtl.map(f)).collect())
-            }
-            ValPmtl::Not(val_pmtl) => ValPmtl::Not(Box::new(val_pmtl.map(f))),
-            ValPmtl::Implies(val_pmtls) => {
-                let lhs = val_pmtls.0.map(f);
-                let rhs = val_pmtls.1.map(f);
-                ValPmtl::Implies(Box::new((lhs, rhs)))
-            }
-            ValPmtl::Historically(val_pmtl, time_range, num_set) => ValPmtl::Historically(
-                Box::new(val_pmtl.map(f)),
-                time_range.clone(),
-                num_set.clone(),
-            ),
-            ValPmtl::Once(val_pmtl, time_range, num_set) => ValPmtl::Once(
-                Box::new(val_pmtl.map(f)),
-                time_range.clone(),
-                num_set.clone(),
-            ),
-            ValPmtl::Since(val_pmtls, time_range, num_set) => {
-                let lhs = val_pmtls.0.map(f);
-                let rhs = val_pmtls.1.map(f);
-                ValPmtl::Since(Box::new((lhs, rhs)), time_range.clone(), num_set.clone())
-            }
         }
     }
 
@@ -277,58 +208,6 @@ impl<V: Clone> ValPmtl<V> {
                 && matches!(subformulae.0.valuation(time, val), Some(true)))
             .then_some(true),
         }
-    }
-}
-
-impl<V: Clone> ValPmtl<ValCtl<V>> {
-    pub(crate) fn fold_branch(&mut self, closed_formula: Self, time: Time) {
-        match self {
-            ValPmtl::And(val_ctls) if let ValPmtl::And(closed_val_ctls) = closed_formula => {
-                for (current_formula, closed_formula) in val_ctls.iter_mut().zip(closed_val_ctls) {
-                    current_formula.fold_branch(closed_formula, time)
-                }
-            }
-            ValPmtl::Or(val_ctls) if let ValPmtl::Or(closed_val_ctls) = closed_formula => {
-                for (current_formula, closed_formula) in val_ctls.iter_mut().zip(closed_val_ctls) {
-                    current_formula.fold_branch(closed_formula, time)
-                }
-            }
-            ValPmtl::Not(val_ctl) if let ValPmtl::Not(closed_val_ctl) = closed_formula => {
-                val_ctl.fold_branch(*closed_val_ctl, time)
-            }
-            ValPmtl::Implies(val_ctls)
-                if let ValPmtl::Implies(closed_val_ctls) = closed_formula =>
-            {
-                val_ctls.0.fold_branch(closed_val_ctls.0, time);
-                val_ctls.1.fold_branch(closed_val_ctls.1, time);
-            }
-            ValPmtl::Historically(val_ctl, _time_range, _num_set)
-                if let ValPmtl::Historically(closed_val_ctl, _, _) = closed_formula =>
-            {
-                val_ctl.fold_branch(*closed_val_ctl, time);
-            }
-            ValPmtl::Once(val_ctl, _time_range, _num_set)
-                if let ValPmtl::Once(closed_val_ctl, _, _) = closed_formula =>
-            {
-                val_ctl.fold_branch(*closed_val_ctl, time);
-            }
-            ValPmtl::Since(val_ctls, _time_range, _num_set)
-                if let ValPmtl::Since(closed_val_ctls, _, _) = closed_formula =>
-            {
-                val_ctls.0.fold_branch(closed_val_ctls.0, time);
-                val_ctls.1.fold_branch(closed_val_ctls.1, time);
-            }
-            ValPmtl::True | ValPmtl::False => {
-                // nothing to do
-            }
-            ValPmtl::Atom(atom, b) if let ValPmtl::Atom(closed_atom, _) = closed_formula => {
-                atom.fold_branch(closed_atom, time);
-            }
-            _ => {
-                unreachable!("formulae should match");
-            }
-        }
-        self.update(&|ctl| ctl.output(time), time);
     }
 }
 

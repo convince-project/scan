@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use clap::Parser;
-use scan_core::{Oracle, OracleTree, Report as ScanReport, Scan};
+use scan_core::{Oracle, Report as ScanReport, Scan};
 
 use crate::{CliScheduler, progress::Bar};
 
@@ -129,55 +129,6 @@ impl VerifyArgs {
             self.confidence,
             self.precision,
             self.scheduler.unwrap_or(CliScheduler::Uniform).into(),
-            self.single_thread,
-        )
-        .map(|report| self.produce_report(model, report))
-        .map_err(anyhow::Error::from)
-    }
-
-    pub(crate) fn run_verification_tree<'a, O>(
-        &self,
-        model: &str,
-        progress: Option<Bar>,
-        json: bool,
-        scan: &'a Scan<O>,
-    ) -> anyhow::Result<Report>
-    where
-        O: 'a + OracleTree + Clone + Sync,
-    {
-        if !json {
-            eprintln!(
-                "Verifying {model} (-p {} -c {}) {:?}",
-                self.precision, self.confidence, self.properties
-            );
-        }
-        if let Some(bar) = progress {
-            std::thread::scope(|s| {
-                let bar = s.spawn(|| {
-                    bar.print_progress_bar::<O>(
-                        self.confidence,
-                        self.precision,
-                        &self.properties,
-                        scan,
-                    );
-                });
-                let report = self.verify_tree::<O>(model.to_owned(), scan);
-                bar.join().expect("tui thread terminates");
-                report
-            })
-        } else {
-            self.verify_tree::<O>(model.to_owned(), scan)
-        }
-    }
-
-    fn verify_tree<'a, O>(&self, model: String, scan: &'a Scan<O>) -> anyhow::Result<Report>
-    where
-        O: OracleTree + Clone + Sync + 'a,
-    {
-        scan.adaptive_tree(
-            self.confidence,
-            self.precision,
-            self.scheduler.unwrap_or(CliScheduler::Exhaustive).into(),
             self.single_thread,
         )
         .map(|report| self.produce_report(model, report))

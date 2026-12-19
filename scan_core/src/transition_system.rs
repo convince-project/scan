@@ -1,6 +1,5 @@
 mod run;
 
-use std::any::type_name;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +19,7 @@ use thiserror::Error;
 use crate::channel_system::{
     Action, Channel, ChannelSystem, CsError, Event, EventType, Location, PgId, PgIndex,
 };
-use crate::{BooleanExpr, Oracle, OracleTree, RunOutcome, Scheduler, Tracer, Val};
+use crate::{BooleanExpr, Oracle, RunOutcome, Scheduler, Tracer, Val};
 use run::TransitionSystemRun;
 
 type Dag = Acyclic<DiGraph<(), (), PgIndex>>;
@@ -220,22 +219,6 @@ impl TransitionSystem {
             Scheduler::Uniform => Ok(self.experiment_sample(oracle, tracer, running)),
             // WARN FIXME TODO: Implement algorithm for 2.4 Distributed sample generation in Budde et al.
             Scheduler::Sampling => todo!(),
-            Scheduler::Exhaustive | Scheduler::Priority => {
-                Err(TsError::UnsupportedScheduler(type_name::<O>(), scheduler))
-            }
-        }
-    }
-
-    pub(crate) fn experiment_tree<O: OracleTree + Clone>(
-        &self,
-        oracle: O,
-        running: Arc<AtomicBool>,
-        scheduler: Scheduler,
-    ) -> Result<RunOutcome, TsError> {
-        match scheduler {
-            Scheduler::Uniform | Scheduler::Sampling => {
-                Err(TsError::UnsupportedScheduler(type_name::<O>(), scheduler))
-            }
             Scheduler::Exhaustive => Ok(self.experiment_tree_exhaustive(oracle, running)),
             Scheduler::Priority => Ok(self.experiment_tree_priority(oracle, running)),
         }
@@ -309,7 +292,7 @@ impl TransitionSystem {
     //     }
     // }
 
-    fn experiment_tree_exhaustive<O: OracleTree + Clone>(
+    fn experiment_tree_exhaustive<O: Oracle + Clone>(
         &self,
         mut oracle: O,
         running: Arc<AtomicBool>,
@@ -333,95 +316,92 @@ impl TransitionSystem {
         let state: Box<[bool]> = run.labels().collect();
         // NOTE: root of the oracle tree should be initial state
         oracle.update(&state, run.time());
-        // // add initial system state as root node so that CTL state semantics correct even without top-level quantifier
-        // executions_stack.push((run.clone(), amples.clone(), Vec::new(), oracle.clone()));
 
-        let mut node_done = false;
         // FILO stack: depth-first search
         while running.load(Ordering::Relaxed) {
-            if oracle.output_guarantees().any(|o| o.is_none()) && !node_done {
+            if oracle.output_guarantees().any(|o| o.is_some_and(|b| !b)) {
+                return Some(Vec::from_iter(oracle.final_output_guarantees()));
+            }
+
+            let undetermined = oracle.output_guarantees().any(|o| o.is_none());
+
+            if undetermined {
                 bump.reset();
                 run.fastforward(&bump);
                 run.ample(&mut amples);
+            } else if oracle.final_output_guarantees().any(|b| !b) {
+                return Some(Vec::from_iter(oracle.final_output_guarantees()));
+            }
 
-                // Find most suitable ample set
-                if let Some((ample, _)) = amples
+            // Find most suitable ample set
+            if undetermined
+                && let Some((ample, _)) = amples
                     .iter()
                     // only consider viable sets (i.e., neither invalidated nor empty)
                     .filter(|(set, _invalid)| !set.is_clear())
                     .min_by_key(|(set, _)| set.len())
-                {
-                    let transitions = ample
-                        .ones()
-                        .flat_map(|b| {
-                            run.possible_transitions_pg(PgId(b as PgIndex))
-                                .unwrap()
-                                .flat_map(|(action, posts)| {
-                                    posts
-                                        .multi_cartesian_product()
-                                        .map(move |posts| (action, posts.into_boxed_slice()))
-                                })
+            {
+                let mut transitions = ample.ones().flat_map(|b| {
+                    run.possible_transitions_pg(PgId(b as PgIndex))
+                        .unwrap()
+                        .flat_map(|(action, posts)| {
+                            posts
+                                .multi_cartesian_product()
+                                .map(move |posts| (action, posts.into_boxed_slice()))
                         })
-                        .collect::<Vec<_>>();
-                    // NOTE: for optimization, avoid pushing and popping first execution branch into/out of stack
-                    // and do not add new node to stack if that is the only branch
-                    // There must be active transitions because we checked earlier
-                    // let (action, posts) = transitions.pop().expect("valid transition");
-                    // if !transitions.is_empty() {
+                });
+
+                // NOTE: for optimization, avoid pushing and popping first execution branch into/out of stack
+                // and do not add new node to stack if that is the only branch
+                // There must be active transitions because we checked earlier
+                let (action, posts) = transitions.next().expect("valid transition");
+                let transitions = transitions.collect::<Vec<_>>();
+                if !transitions.is_empty() {
                     executions_stack.push((
                         run.clone(),
                         amples.clone(),
                         transitions,
                         oracle.clone(),
                     ));
-                    // }
-                    // bump.reset();
-                    // let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
-                    // let action_pg_idx = u16::from(action.program_graph_id()) as usize;
-                    // // NOTE: Ample sets, in this case, are closed under intersection,
-                    // // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
-                    // // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
-                    // amples
-                    //     .iter_mut()
-                    //     .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
-                    // // Continue execution of same TS and oracle
-                    // continue;
-                } else if run.is_waiting() {
-                    run.time_tick(&mut oracle);
-                    amples
-                        .iter_mut()
-                        .for_each(|(_set, invalidate)| *invalidate = true);
-                    // Continue execution of same TS and oracle
-                    continue;
                 }
-            }
-
-            // Close current tree branch exploration and pop next one (if any)
-            if let Some((branch_run, branch_amples, actions, branch_oracle)) =
+                bump.reset();
+                let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
+                let action_pg_idx = u16::from(action.program_graph_id()) as usize;
+                // NOTE: Ample sets, in this case, are closed under intersection,
+                // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
+                // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
+                amples
+                    .iter_mut()
+                    .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
+            } else if undetermined && run.is_waiting() {
+                run.time_tick(&mut oracle);
+                amples
+                    .iter_mut()
+                    .for_each(|(_set, invalidate)| *invalidate = true);
+            } else if let Some((branch_run, branch_amples, actions, branch_oracle)) =
                 executions_stack.last_mut()
             {
-                branch_oracle.fold_branch(oracle);
-                if let Some((action, posts)) = actions.pop() {
+                let (action, posts) = actions.pop().unwrap();
+                if actions.is_empty() {
+                    let (branch_run, branch_amples, _actions, branch_oracle) =
+                        executions_stack.pop().unwrap();
+                    run = branch_run;
+                    amples = branch_amples;
+                    oracle = branch_oracle;
+                } else {
                     run = branch_run.clone();
                     amples.clone_from(branch_amples);
                     oracle = branch_oracle.clone();
-                    let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
-                    // Update DAG
-                    let action_pg_idx = u16::from(action.program_graph_id()) as usize;
-                    // NOTE: Ample sets, in this case, are closed under intersection,
-                    // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
-                    // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
-                    amples
-                        .iter_mut()
-                        .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
-                    node_done = false;
-                } else {
-                    let (_branch_run, _branch_ampless, actions, branch_oracle) =
-                        executions_stack.pop().unwrap();
-                    assert!(actions.is_empty());
-                    oracle = branch_oracle;
-                    node_done = true;
                 }
+                let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
+                // Update DAG
+                let action_pg_idx = u16::from(action.program_graph_id()) as usize;
+                // NOTE: Ample sets, in this case, are closed under intersection,
+                // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
+                // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
+                amples
+                    .iter_mut()
+                    .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
             } else {
                 // Model execution terminates
                 assert!(executions_stack.is_empty());
@@ -433,7 +413,7 @@ impl TransitionSystem {
         None
     }
 
-    fn experiment_tree_priority<O: OracleTree + Clone>(
+    fn experiment_tree_priority<O: Oracle + Clone>(
         &self,
         mut oracle: O,
         running: Arc<AtomicBool>,
@@ -574,7 +554,6 @@ impl TransitionSystem {
                 branch_oracle,
             )) = executions_stack.last_mut()
             {
-                branch_oracle.fold_branch(oracle);
                 if let Some((action, posts)) = actions.pop() {
                     run = branch_run.clone();
                     dag.clone_from(branch_dag);
@@ -637,12 +616,6 @@ mod test {
     struct DummyOracle;
 
     impl Oracle for DummyOracle {}
-
-    impl OracleTree for DummyOracle {
-        fn fold_branch(&mut self, _closed: Self) {}
-
-        // fn end_branch(&mut self) {}
-    }
 
     #[test]
     fn counter_pg() {

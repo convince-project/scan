@@ -258,31 +258,15 @@ impl Cli {
                 json,
             } => {
                 args.validate()?;
-                let (scan_def, scxml_model) =
+                let (scan, scxml_model) =
                     load(&self.model, &args.properties, &args.assume, args.all)?;
                 validate_properties(&args.properties, &scxml_model.guarantees)?;
                 validate_properties(&args.assume, &scxml_model.assumes)?;
                 // Reorder properties as they appear in the model
                 args.properties = scxml_model.guarantees.clone();
                 args.assume = scxml_model.assumes.clone();
-                match scan_def {
-                    ScxmlScan::Pmtl(scan) => {
-                        args.run_verification::<_>(model, progress, json, &scan)
-                    }
-                    ScxmlScan::Ctl(scan) => match args.scheduler {
-                        Some(scheduler) => match scheduler {
-                            CliScheduler::Uniform => {
-                                args.run_verification::<_>(model, progress, json, &scan)
-                            }
-                            CliScheduler::Sampling => todo!(),
-                            CliScheduler::Exhaustive | CliScheduler::Priority => {
-                                args.run_verification_tree::<_>(model, progress, json, &scan)
-                            }
-                        },
-                        None => args.run_verification_tree::<_>(model, progress, json, &scan),
-                    },
-                }?
-                .print(json);
+                args.run_verification::<_>(model, progress, json, &scan)?
+                    .print(json);
             }
             Commands::Validate => {
                 let (_scan, _scxml_model) = load(&self.model, &[], &[], true)?;
@@ -291,20 +275,13 @@ impl Cli {
             }
             Commands::Trace(mut args) => {
                 args.validate()?;
-                let (scan_def, scxml_model) =
+                let (scan, scxml_model) =
                     load(&self.model, &args.properties, &args.assume, args.all)?;
                 validate_properties(&args.properties, &scxml_model.guarantees)?;
                 validate_properties(&args.assume, &scxml_model.assumes)?;
                 // Reorder properties as they appear in the model
                 args.properties = scxml_model.guarantees.clone();
-                match scan_def {
-                    ScxmlScan::Pmtl(scan) => {
-                        args.trace::<_, TracePrinter>(model, &scan, &scxml_model)?;
-                    }
-                    ScxmlScan::Ctl(_scan) => {
-                        bail!("tracing not supported on CTLp properties");
-                    }
-                }
+                args.trace::<_, TracePrinter>(model, &scan, &scxml_model)?;
             }
         }
         Ok(())

@@ -18,14 +18,6 @@ pub(crate) enum Token {
     #[token("False")]
     False,
 
-    #[token("A")]
-    #[token("all")]
-    All,
-
-    #[token("E")]
-    #[token("exist")]
-    Exist,
-
     #[token("P")]
     #[token("once")]
     Once,

@@ -14,7 +14,7 @@ use anyhow::{Context, anyhow, bail};
 use boa_interner::Interner;
 use log::{info, trace, warn};
 use scan_core::{channel_system::*, *};
-use scan_pmtl::{CtlOracle, PmtlOracle};
+use scan_pmtl::PmtlOracle;
 use std::collections::{BTreeMap, BTreeSet};
 
 // TODO:
@@ -1452,57 +1452,12 @@ impl ModelBuilder {
                 }
             })
             .collect();
-        let (ctlp_guarantee_names, ctlp_guarantees): (Vec<_>, Vec<_>) = parser
-            .properties
-            .guarantees
-            .iter()
-            .filter_map(|(name, prop)| {
-                if (all_properties || properties.contains(name))
-                    && let crate::parser::Property::Ctl(ctlp_prop) = prop
-                {
-                    Some((name.clone(), ctlp_prop.clone()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let (ctlp_assume_names, ctlp_assumes): (Vec<_>, Vec<_>) = parser
-            .properties
-            .guarantees
-            .iter()
-            .filter_map(|(name, prop)| {
-                if assumes.contains(name)
-                    && let crate::parser::Property::Ctl(ctlp_prop) = prop
-                {
-                    Some((name.clone(), ctlp_prop.clone()))
-                } else {
-                    None
-                }
-            })
-            .collect();
         let assumes;
         let guarantees;
-        let scan = if !pmtl_guarantees.is_empty() {
-            if ctlp_guarantees.is_empty() && ctlp_assumes.is_empty() {
-                let oracle = PmtlOracle::new(pmtl_assumes.as_slice(), pmtl_guarantees.as_slice());
-                assumes = pmtl_assume_names;
-                guarantees = pmtl_guarantee_names;
-                ScxmlScan::Pmtl(Scan::new(model, oracle))
-            } else {
-                bail!("properties have different logics");
-            }
-        } else if !ctlp_guarantees.is_empty() {
-            if pmtl_assumes.is_empty() && pmtl_guarantees.is_empty() {
-                let oracle = CtlOracle::new(ctlp_assumes.as_slice(), ctlp_guarantees.as_slice());
-                assumes = ctlp_assume_names;
-                guarantees = ctlp_guarantee_names;
-                ScxmlScan::Ctl(Scan::new(model, oracle))
-            } else {
-                bail!("properties have different logics");
-            }
-        } else {
-            bail!("no property found");
-        };
+        let oracle = PmtlOracle::new(pmtl_assumes.as_slice(), pmtl_guarantees.as_slice());
+        assumes = pmtl_assume_names;
+        guarantees = pmtl_guarantee_names;
+        let scan = ScxmlScan::new(model, oracle);
 
         let mut events = Vec::from_iter(self.event_indexes);
         events.sort_unstable_by_key(|(_, idx)| *idx);
