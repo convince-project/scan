@@ -131,8 +131,10 @@ impl<'def> TransitionSystemRun<'def> {
     }
 
     #[inline]
-    pub(super) fn time_tick(&mut self) {
-        self.cs.wait(1).expect("time error")
+    pub(super) fn time_tick<O: Oracle>(&mut self, oracle: &mut O) {
+        self.cs.wait(1).expect("time error");
+        let labels = Vec::from_iter(self.labels());
+        oracle.update(&labels, self.time());
     }
 
     pub(super) fn labels(&self) -> impl Iterator<Item = bool> {
@@ -175,6 +177,7 @@ impl<'def> TransitionSystemRun<'def> {
     ) -> Result<Option<Event<'a>>, CsError> {
         let last_event = self.cs.transition(action, posts, bump)?;
         if let Some(event) = last_event {
+            self.last_event = Some(event.channel);
             if let EventType::Send(vals) = event.event_type
                 && let Ok(index) = self.ts.ports.binary_search(&event.channel)
             {
@@ -183,9 +186,8 @@ impl<'def> TransitionSystemRun<'def> {
                 // Copying from slice should be faster than cloning.
                 self.vals[self.vals_idx[index]..self.vals_idx[index + 1]].copy_from_slice(vals);
                 let labels = bumpalo::collections::Vec::from_iter_in(self.labels(), bump);
-                oracle.update_state(&labels);
+                oracle.update(&labels, self.time());
             }
-            self.last_event = Some(event.channel);
         } else {
             self.last_event = None;
         }

@@ -77,71 +77,74 @@ pub(super) fn parser<'src>()
     let range = select! {
         Token::TimeBound(range) => range,
     };
-    let mut pmtl_parser = Recursive::declare();
-    let once = just(Token::Once)
-        .ignore_then(range.or_not())
-        .then(pmtl_parser.clone())
-        .map(|(bounds, ctl)| Pmtl::Once(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
-        .labelled("once");
-    let historically = just(Token::Historically)
-        .ignore_then(range.or_not())
-        .then(pmtl_parser.clone())
-        .map(|(bounds, ctl)| Pmtl::Historically(Box::new(ctl), bounds.unwrap_or(0..=Time::MAX)))
-        .labelled("historically");
-    let since = pmtl_parser
-        .clone()
-        .then_ignore(just(Token::Since))
-        .then(range.or_not())
-        .then(pmtl_parser.clone())
-        .map(|((lhs, range), rhs)| {
-            Pmtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
-        })
-        .labelled("since");
-    let atom = select! {
-        Token::Predicate(pred) => Pmtl::Atom(pred),
-        Token::True => Pmtl::True,
-        Token::False => Pmtl::False,
-    }
-    .labelled("atomic predicate")
-    .or(pmtl_parser
-        .clone()
-        .delimited_by(just(Token::LParen), just(Token::RParen)));
-    let not = just(Token::Not)
-        .ignored()
-        .repeated()
-        .at_least(1)
-        .foldr(atom.clone(), |_, ctl| Pmtl::Not(Box::new(ctl)))
-        .labelled("negation")
-        .or(atom);
-    let conjunction = not
-        .clone()
-        .separated_by(just(Token::And))
-        .at_least(2)
-        .collect::<Box<[Pmtl<_>]>>()
-        .map(Pmtl::And)
-        .labelled("conjunction")
-        .or(not);
-    let disjunction = conjunction
-        .clone()
-        .separated_by(just(Token::Or))
-        .at_least(2)
-        .collect::<Box<[Pmtl<_>]>>()
-        .map(Pmtl::Or)
-        .labelled("disjunction")
-        .or(conjunction);
-    let implication = disjunction
-        .clone()
-        .foldl(
-            just(Token::Implies)
-                .ignore_then(disjunction.clone())
-                .repeated(),
-            |lhs, rhs| Pmtl::Implies(Box::new((lhs, rhs))),
-        )
-        .labelled("implication")
-        .or(disjunction);
-    pmtl_parser.define(choice((implication, historically, once, since)));
+    let pmtl = recursive(|pmtl| {
+        let atom = select! {
+            Token::Predicate(pred) => Pmtl::Atom(pred),
+            Token::True => Pmtl::True,
+            Token::False => Pmtl::False,
+        }
+        .labelled("atomic predicate")
+        .or(pmtl
+            .clone()
+            .delimited_by(just(Token::LParen), just(Token::RParen)));
+        let unary = recursive(|unary| {
+            let once = just(Token::Once)
+                .ignore_then(range.or_not())
+                .then(unary.clone())
+                .map(|(bounds, pmtl)| Pmtl::Once(Box::new(pmtl), bounds.unwrap_or(0..=Time::MAX)))
+                .labelled("once");
+            let historically = just(Token::Historically)
+                .ignore_then(range.or_not())
+                .then(unary.clone())
+                .map(|(bounds, pmtl)| {
+                    Pmtl::Historically(Box::new(pmtl), bounds.unwrap_or(0..=Time::MAX))
+                })
+                .labelled("historically");
+            let not = just(Token::Not)
+                .ignore_then(unary.clone())
+                .map(|ctl| Pmtl::Not(Box::new(ctl)))
+                .labelled("negation");
+            choice((atom, once, historically, not))
+        });
+        let since = unary
+            .clone()
+            .foldl(
+                just(Token::Since)
+                    .ignore_then(range.or_not())
+                    .then(unary)
+                    .repeated(),
+                |lhs, (range, rhs)| {
+                    Pmtl::Since(Box::new((lhs, rhs)), range.unwrap_or(0..=Time::MAX))
+                },
+            )
+            .labelled("since");
+        let conjunction = since
+            .clone()
+            .separated_by(just(Token::And))
+            .at_least(2)
+            .collect::<Box<[Pmtl<_>]>>()
+            .map(Pmtl::And)
+            .labelled("conjunction")
+            .or(since);
+        let disjunction = conjunction
+            .clone()
+            .separated_by(just(Token::Or))
+            .at_least(2)
+            .collect::<Box<[Pmtl<_>]>>()
+            .map(Pmtl::Or)
+            .labelled("disjunction")
+            .or(conjunction);
 
-    pmtl_parser.then_ignore(end())
+        disjunction
+            .clone()
+            .foldl(
+                just(Token::Implies).ignore_then(disjunction).repeated(),
+                |lhs, rhs| Pmtl::Implies(Box::new((lhs, rhs))),
+            )
+            .labelled("implication")
+    });
+
+    pmtl.then_ignore(end())
 }
 
 pub fn parse(input: &str) -> anyhow::Result<Pmtl<String>> {

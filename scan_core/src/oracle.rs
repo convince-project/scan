@@ -5,12 +5,7 @@ use crate::Time;
 /// and establish whether their corresponding property holds on such trace.
 pub trait Oracle: Sync {
     /// Update the internal state of the [`Oracle`] with the latest state of a temporal trace.
-    fn update_state(&mut self, _state: &[bool]) {
-        // do nothing
-    }
-
-    /// Update the internal state of the [`Oracle`] with the latest state of a temporal trace.
-    fn update_time(&mut self, _time: Time) {
+    fn update(&mut self, _state: &[bool], _time: Time) {
         // do nothing
     }
 

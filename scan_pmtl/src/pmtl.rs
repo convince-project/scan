@@ -182,26 +182,26 @@ impl<V: Clone> ValPmtl<V> {
         }
     }
 
-    pub fn update_state<S: Fn(&mut V) -> bool>(&mut self, state: &S, time: Time) {
+    pub fn update<S: Fn(&mut V) -> bool>(&mut self, state: &S, time: Time) {
         match self {
             ValPmtl::Atom(atom, b) => {
                 *b = state(atom);
             }
             ValPmtl::And(subs) | ValPmtl::Or(subs) => {
                 // Make sure all subformulae are updated
-                subs.iter_mut().for_each(|f| f.update_state(state, time));
+                subs.iter_mut().for_each(|f| f.update(state, time));
             }
             ValPmtl::Not(subformula) => {
-                subformula.update_state(state, time);
+                subformula.update(state, time);
             }
             ValPmtl::Implies(subformulae) => {
                 let (lhs, rhs) = subformulae.as_mut();
                 // Make sure all subformulae are updated
-                lhs.update_state(state, time);
-                rhs.update_state(state, time);
+                lhs.update(state, time);
+                rhs.update(state, time);
             }
             ValPmtl::Historically(sub, range, valuation) => {
-                sub.update_state(state, time);
+                sub.update(state, time);
                 if !sub.output(time) {
                     valuation.insert(
                         range.start().saturating_add(time)..=range.end().saturating_add(time),
@@ -209,7 +209,7 @@ impl<V: Clone> ValPmtl<V> {
                 }
             }
             ValPmtl::Once(sub, range, valuation) => {
-                sub.update_state(state, time);
+                sub.update(state, time);
                 if sub.output(time) {
                     valuation.insert(
                         range.start().saturating_add(time)..=range.end().saturating_add(time),
@@ -219,8 +219,8 @@ impl<V: Clone> ValPmtl<V> {
             ValPmtl::Since(subformulae, range, valuation) => {
                 let (lhs, rhs) = subformulae.as_mut();
                 // Make sure all subformulae are updated
-                lhs.update_state(state, time);
-                rhs.update_state(state, time);
+                lhs.update(state, time);
+                rhs.update(state, time);
                 if !lhs.output(time) {
                     valuation.clear();
                 }
@@ -230,79 +230,28 @@ impl<V: Clone> ValPmtl<V> {
                     );
                 }
             }
-            _ => {
-                // nothing to do
-            }
-        }
-    }
-
-    pub fn update_time(&mut self, time: Time) {
-        match self {
-            ValPmtl::And(subs) | ValPmtl::Or(subs) => {
-                // Make sure all subformulae are updated
-                subs.iter_mut().for_each(|f| f.update_time(time));
-            }
-            ValPmtl::Not(subformula) => {
-                subformula.update_time(time);
-            }
-            ValPmtl::Implies(subformulae) => {
-                let (lhs, rhs) = subformulae.as_mut();
-                // Make sure all subformulae are updated
-                lhs.update_time(time);
-                rhs.update_time(time);
-            }
-            ValPmtl::Historically(sub, range, valuation) => {
-                sub.update_time(time);
-                if !sub.output(time) {
-                    valuation.insert(
-                        range.start().saturating_add(time)..=range.end().saturating_add(time),
-                    );
-                }
-            }
-            ValPmtl::Once(sub, range, valuation) => {
-                sub.update_time(time);
-                if sub.output(time) {
-                    valuation.insert(
-                        range.start().saturating_add(time)..=range.end().saturating_add(time),
-                    );
-                }
-            }
-            ValPmtl::Since(subformulae, range, valuation) => {
-                let (lhs, rhs) = subformulae.as_mut();
-                // Make sure all subformulae are updated
-                lhs.update_time(time);
-                rhs.update_time(time);
-                if !lhs.output(time) {
-                    valuation.clear();
-                }
-                if rhs.output(time) {
-                    valuation.insert(
-                        range.start().saturating_add(time)..=range.end().saturating_add(time),
-                    );
-                }
-            }
-            _ => {
+            ValPmtl::True | ValPmtl::False => {
                 // nothing to do
             }
         }
     }
 
     // Represents the knowledge that the given formula is always true, or always false, from the current moment.
-    pub fn valuation(&self, time: Time) -> Option<bool> {
+    pub fn valuation<Val: Fn(&V) -> Option<bool>>(&self, time: Time, val: &Val) -> Option<bool> {
         match self {
             ValPmtl::True => Some(true),
             ValPmtl::False => Some(false),
-            ValPmtl::Atom(_, _) => None,
+            ValPmtl::Atom(atom, _) => val(atom),
             ValPmtl::And(items) => items
                 .iter()
-                .try_fold(true, |b, f| f.valuation(time).map(|v| b && v)),
+                .try_fold(true, |b, f| f.valuation(time, val).map(|v| b && v)),
             ValPmtl::Or(items) => items
                 .iter()
-                .try_fold(false, |b, f| f.valuation(time).map(|v| b || v)),
-            ValPmtl::Not(f) => f.valuation(time).map(|b| !b),
+                .try_fold(false, |b, f| f.valuation(time, val).map(|v| b || v)),
+            ValPmtl::Not(f) => f.valuation(time, val).map(|b| !b),
             ValPmtl::Implies(subformulae) => {
-                let lhs_val = subformulae.0.valuation(time);
-                let rhs_val = subformulae.1.valuation(time);
+                let lhs_val = subformulae.0.valuation(time, val);
+                let rhs_val = subformulae.1.valuation(time, val);
                 if rhs_val.is_some_and(|b| b) || lhs_val.is_some_and(|b| !b) {
                     Some(true)
                 } else if rhs_val.is_some_and(|b| !b) && lhs_val.is_some_and(|b| b) {
@@ -325,7 +274,7 @@ impl<V: Clone> ValPmtl<V> {
             ValPmtl::Since(subformulae, _range, valuation) => (valuation
                 .last()
                 .is_some_and(|range| *range.start() <= time && *range.end() == Time::MAX)
-                && matches!(subformulae.0.valuation(time), Some(true)))
+                && matches!(subformulae.0.valuation(time, val), Some(true)))
             .then_some(true),
         }
     }
@@ -372,58 +321,14 @@ impl<V: Clone> ValPmtl<ValCtl<V>> {
             ValPmtl::True | ValPmtl::False => {
                 // nothing to do
             }
-            ValPmtl::Atom(atom, _) => {
-                if let ValPmtl::Atom(closed_atom, _) = closed_formula {
-                    atom.fold_branch(closed_atom, time);
-                }
+            ValPmtl::Atom(atom, b) if let ValPmtl::Atom(closed_atom, _) = closed_formula => {
+                atom.fold_branch(closed_atom, time);
             }
             _ => {
                 unreachable!("formulae should match");
             }
         }
-    }
-
-    // Represents the knowledge that the given formula is always true, or always false, from the current moment.
-    pub fn ctl_valuation(&self, time: Time) -> Option<bool> {
-        match self {
-            ValPmtl::True => Some(true),
-            ValPmtl::False => Some(false),
-            ValPmtl::Atom(val_ctl, _) => val_ctl.valuation(),
-            ValPmtl::And(items) => items
-                .iter()
-                .try_fold(true, |b, f| f.ctl_valuation(time).map(|v| b && v)),
-            ValPmtl::Or(items) => items
-                .iter()
-                .try_fold(false, |b, f| f.ctl_valuation(time).map(|v| b || v)),
-            ValPmtl::Not(f) => f.ctl_valuation(time).map(|b| !b),
-            ValPmtl::Implies(subformulae) => {
-                let lhs_val = subformulae.0.ctl_valuation(time);
-                let rhs_val = subformulae.1.ctl_valuation(time);
-                if rhs_val.is_some_and(|b| b) || lhs_val.is_some_and(|b| !b) {
-                    Some(true)
-                } else if rhs_val.is_some_and(|b| !b) && lhs_val.is_some_and(|b| b) {
-                    Some(false)
-                } else {
-                    None
-                }
-            }
-            // Valuation set of Historically represents the set of time moments in which we know the formula to be false.
-            ValPmtl::Historically(_subformula, _range, valuation) => valuation
-                .last()
-                .is_some_and(|range| *range.start() <= time && *range.end() == Time::MAX)
-                .then_some(false),
-            // Valuation set of Previously represents the set of time moments in which we know the formula to be true.
-            ValPmtl::Once(_subformula, _range, valuation) => valuation
-                .last()
-                .is_some_and(|range| *range.start() <= time && *range.end() == Time::MAX)
-                .then_some(true),
-            // Valuation set of Since represents the set of time moments in which we know the formula to be true if its lhs argument is true from then on.
-            ValPmtl::Since(subformulae, _range, valuation) => (valuation
-                .last()
-                .is_some_and(|range| *range.start() <= time && *range.end() == Time::MAX)
-                && matches!(subformulae.0.ctl_valuation(time), Some(true)))
-            .then_some(true),
-        }
+        self.update(&|ctl| ctl.output(time), time);
     }
 }
 
@@ -449,12 +354,16 @@ impl PmtlOracle {
 impl Oracle for PmtlOracle {
     #[inline]
     fn output_assumes(&self) -> impl Iterator<Item = Option<bool>> {
-        self.assumes.iter().map(|f| f.valuation(self.time))
+        self.assumes
+            .iter()
+            .map(|f| f.valuation(self.time, &|_| None))
     }
 
     #[inline]
     fn output_guarantees(&self) -> impl Iterator<Item = Option<bool>> {
-        self.guarantees.iter().map(|f| f.valuation(self.time))
+        self.guarantees
+            .iter()
+            .map(|f| f.valuation(self.time, &|_| None))
     }
 
     #[inline]
@@ -468,21 +377,15 @@ impl Oracle for PmtlOracle {
     }
 
     // From Ulus 2024: Online monitoring of metric temporal logic using sequential networks. Link: <http://arxiv.org/abs/1901.00175v2>
-    fn update_state(&mut self, state: &[bool]) {
+    fn update(&mut self, state: &[bool], time: Time) {
+        assert!(self.time <= time);
+        self.time = time;
         self.assumes
             .iter_mut()
-            .for_each(|f| f.update_state(&|i: &mut usize| state[*i], self.time));
+            .for_each(|f| f.update(&|i: &mut usize| state[*i], self.time));
         self.guarantees
             .iter_mut()
-            .for_each(|f| f.update_state(&|i: &mut usize| state[*i], self.time));
-    }
-
-    // From Ulus 2024: Online monitoring of metric temporal logic using sequential networks. Link: <http://arxiv.org/abs/1901.00175v2>
-    fn update_time(&mut self, time: Time) {
-        assert!(self.time <= time);
-        self.assumes.iter_mut().for_each(|f| f.update_time(time));
-        self.guarantees.iter_mut().for_each(|f| f.update_time(time));
-        self.time = time;
+            .for_each(|f| f.update(&|i: &mut usize| state[*i], self.time));
     }
 }
 
@@ -494,25 +397,25 @@ mod tests {
     fn since_1() {
         let formula = Pmtl::Since(Box::new((Pmtl::Atom(0), Pmtl::Atom(1))), 0..=Time::MAX);
         let mut oracle = PmtlOracle::new(&[], &[formula]);
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(1);
+        oracle.update(&[false, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, true]);
+        oracle.update(&[true, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(2);
+        oracle.update(&[true, true], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, true]);
+        oracle.update(&[true, true], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(3);
+        oracle.update(&[true, true], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(4);
+        oracle.update(&[true, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[false, false]);
+        oracle.update(&[false, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| !b));
     }
 
@@ -520,27 +423,27 @@ mod tests {
     fn since_2() {
         let formula = Pmtl::Since(Box::new((Pmtl::Atom(0), Pmtl::Atom(1))), 0..=2);
         let mut oracle = PmtlOracle::new(&[], &[formula]);
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(1);
+        oracle.update(&[false, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, true]);
+        oracle.update(&[true, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(2);
+        oracle.update(&[true, true], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(3);
+        oracle.update(&[true, false], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(4);
+        oracle.update(&[true, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(5);
+        oracle.update(&[true, false], 5);
         assert!(oracle.final_output_guarantees().any(|b| !b));
     }
 
@@ -548,27 +451,27 @@ mod tests {
     fn since_3() {
         let formula = Pmtl::Since(Box::new((Pmtl::Atom(0), Pmtl::Atom(1))), 1..=2);
         let mut oracle = PmtlOracle::new(&[], &[formula]);
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| !b));
-        oracle.update_state(&[false, true]);
+        oracle.update(&[false, true], 0);
         assert!(oracle.final_output_guarantees().any(|b| !b));
-        oracle.update_time(1);
+        oracle.update(&[false, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| !b));
-        oracle.update_state(&[true, true]);
+        oracle.update(&[true, true], 1);
         assert!(oracle.final_output_guarantees().any(|b| !b));
-        oracle.update_time(2);
+        oracle.update(&[true, true], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 2);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(3);
+        oracle.update(&[true, false], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 3);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(4);
+        oracle.update(&[true, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_state(&[true, false]);
+        oracle.update(&[true, false], 4);
         assert!(oracle.final_output_guarantees().any(|b| b));
-        oracle.update_time(5);
+        oracle.update(&[true, false], 5);
         assert!(oracle.final_output_guarantees().any(|b| !b));
     }
 
@@ -577,19 +480,19 @@ mod tests {
     //         let formula = Pmtl::Since(Box::new((Pmtl::Atom(0), Pmtl::Atom(1))), 1, 2);
     //         let oracle = PmtlOracle::new(&[], &[formula]);
     //         let mut state = oracle.generate();
-    //         state.update(&[false, true], 0);
+    //         state.update(&[false, true], 0, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[false, true], 1);
+    //         state.update(&[false, true], 1, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[false, true], 2);
+    //         state.update(&[false, true], 2, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[true, true], 2);
+    //         state.update(&[true, true], 2, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[true, false], 3);
+    //         state.update(&[true, false], 3, 0);
     //         assert!(state.final_output_guarantees().any(|b| b));
-    //         state.update(&[true, false], 4);
+    //         state.update(&[true, false], 4, 0);
     //         assert!(state.final_output_guarantees().any(|b| b));
-    //         state.update(&[true, false], 5);
+    //         state.update(&[true, false], 5, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
     //     }
 
@@ -600,9 +503,9 @@ mod tests {
             0..=Time::MAX,
         );
         let mut oracle = PmtlOracle::new(&[], &[formula]);
-        oracle.update_state(&[false]);
+        oracle.update(&[false], 0);
         assert!(oracle.output_guarantees().all(|b| b.is_some_and(|b| !b)));
-        oracle.update_state(&[true]);
+        oracle.update(&[true], 0);
         assert!(oracle.output_guarantees().all(|b| b.is_some_and(|b| !b)));
     }
 
@@ -611,19 +514,19 @@ mod tests {
     //         let formula = Pmtl::Once(Box::new(Pmtl::Atom(0)), 1, 2);
     //         let oracle = PmtlOracle::new(&[], &[formula]);
     //         let mut state = oracle.generate();
-    //         state.update(&[false], 0);
+    //         state.update(&[false], 0, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[false], 0);
+    //         state.update(&[false], 0, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[true], 1);
+    //         state.update(&[true], 1, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
-    //         state.update(&[false], 2);
+    //         state.update(&[false], 2, 0);
     //         assert!(state.final_output_guarantees().any(|b| b));
-    //         state.update(&[false], 3);
+    //         state.update(&[false], 3, 0);
     //         assert!(state.final_output_guarantees().any(|b| b));
-    //         state.update(&[false], 3);
+    //         state.update(&[false], 3, 0);
     //         assert!(state.final_output_guarantees().any(|b| b));
-    //         state.update(&[true], 4);
+    //         state.update(&[true], 4, 0);
     //         assert!(state.final_output_guarantees().any(|b| !b));
     //     }
 }

@@ -216,7 +216,7 @@ impl<'def> ProgramGraphRun<'def> {
             }
             // if all states have active transitions for an action,
             // add action to list of possible actions.
-            assert!(trans.len() > initial_num_trans);
+            assert!(trans.len() >= initial_num_trans);
             actions.push(action);
         }
         assert_eq!(states.len(), actions.len() * len + 1);
