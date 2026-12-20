@@ -219,8 +219,8 @@ impl TransitionSystem {
             Scheduler::Uniform => Ok(self.experiment_sample(oracle, tracer, running)),
             // WARN FIXME TODO: Implement algorithm for 2.4 Distributed sample generation in Budde et al.
             Scheduler::Sampling => todo!(),
-            Scheduler::Exhaustive => Ok(self.experiment_tree_exhaustive(oracle, running)),
-            Scheduler::Priority => Ok(self.experiment_tree_priority(oracle, running)),
+            Scheduler::Exhaustive => Ok(self.experiment_exhaustive(oracle, running)),
+            Scheduler::Priority => Ok(self.experiment_priority(oracle, running)),
         }
     }
 
@@ -292,7 +292,7 @@ impl TransitionSystem {
     //     }
     // }
 
-    fn experiment_tree_exhaustive<O: Oracle + Clone>(
+    fn experiment_exhaustive<O: Oracle + Clone>(
         &self,
         mut oracle: O,
         running: Arc<AtomicBool>,
@@ -320,6 +320,7 @@ impl TransitionSystem {
         // FILO stack: depth-first search
         while running.load(Ordering::Relaxed) {
             if oracle.output_guarantees().any(|o| o.is_some_and(|b| !b)) {
+                trace!("run terminates in {:?}", start_time.elapsed());
                 return Some(Vec::from_iter(oracle.final_output_guarantees()));
             }
 
@@ -329,8 +330,6 @@ impl TransitionSystem {
                 bump.reset();
                 run.fastforward(&bump);
                 run.ample(&mut amples);
-            } else if oracle.final_output_guarantees().any(|b| !b) {
-                return Some(Vec::from_iter(oracle.final_output_guarantees()));
             }
 
             // Find most suitable ample set
@@ -378,10 +377,14 @@ impl TransitionSystem {
                 amples
                     .iter_mut()
                     .for_each(|(_set, invalidate)| *invalidate = true);
+            } else if oracle.final_output_guarantees().any(|b| !b) {
+                // Branch terminates with property violated
+                trace!("run terminates in {:?}", start_time.elapsed());
+                return Some(Vec::from_iter(oracle.final_output_guarantees()));
             } else if let Some((branch_run, branch_amples, actions, branch_oracle)) =
                 executions_stack.last_mut()
             {
-                let (action, posts) = actions.pop().unwrap();
+                let (action, posts) = actions.pop().expect("no empty sets of actions");
                 if actions.is_empty() {
                     let (branch_run, branch_amples, _actions, branch_oracle) =
                         executions_stack.pop().unwrap();
@@ -394,7 +397,6 @@ impl TransitionSystem {
                     oracle = branch_oracle.clone();
                 }
                 let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
-                // Update DAG
                 let action_pg_idx = u16::from(action.program_graph_id()) as usize;
                 // NOTE: Ample sets, in this case, are closed under intersection,
                 // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
@@ -413,7 +415,7 @@ impl TransitionSystem {
         None
     }
 
-    fn experiment_tree_priority<O: Oracle + Clone>(
+    fn experiment_priority<O: Oracle + Clone>(
         &self,
         mut oracle: O,
         running: Arc<AtomicBool>,
@@ -443,19 +445,17 @@ impl TransitionSystem {
         let state: Box<[bool]> = run.labels().collect();
         // NOTE: root of the oracle tree should be initial state
         oracle.update(&state, run.time());
-        // // add initial system state as root node so that CTL state semantics correct even without top-level quantifier
-        // executions_stack.push((
-        //     run.clone(),
-        //     dag.clone(),
-        //     amples.clone(),
-        //     Vec::new(),
-        //     restricted_ample.clone(),
-        //     oracle.clone(),
-        // ));
 
         // FILO stack: depth-first search
         while running.load(Ordering::Relaxed) {
-            if oracle.output_guarantees().any(|o| o.is_none()) {
+            if oracle.output_guarantees().any(|o| o.is_some_and(|b| !b)) {
+                trace!("run terminates in {:?}", start_time.elapsed());
+                return Some(Vec::from_iter(oracle.final_output_guarantees()));
+            }
+
+            let undetermined = oracle.output_guarantees().any(|o| o.is_none());
+
+            if undetermined {
                 bump.reset();
                 run.fastforward(&bump);
                 run.ample(&mut amples);
@@ -484,68 +484,64 @@ impl TransitionSystem {
                     mem::swap(&mut restricted_ample, &mut restricted_ample_temp);
                     len_min = len;
                 }
-
-                if !restricted_ample.is_clear() {
-                    let mut transitions = restricted_ample
-                        .ones()
-                        .flat_map(|b| {
-                            run.possible_transitions_pg(PgId(b as PgIndex))
-                                .unwrap()
-                                .flat_map(|(action, posts)| {
-                                    posts
-                                        .multi_cartesian_product()
-                                        .map(move |posts| (action, posts))
-                                })
-                        })
-                        .collect::<Vec<_>>();
-                    // There must be active transitions because we checked earlier
-                    let (action, posts) = transitions.pop().expect("valid transition");
-                    // NOTE: for optimization, avoid pushing and popping first execution branch into/out of stack
-                    // and do not add new node to stack if that is the only branch
-                    if !transitions.is_empty() {
-                        executions_stack.push((
-                            run.clone(),
-                            dag.clone(),
-                            amples.clone(),
-                            transitions,
-                            restricted_ample.clone(),
-                            oracle.clone(),
-                        ));
-                    }
-                    bump.reset();
-                    let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
-                    // Update DAG
-                    let action_pg_idx = u16::from(action.program_graph_id()) as usize;
-                    // NOTE: Ample sets, in this case, are closed under intersection,
-                    // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
-                    // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
-                    amples
-                        .iter_mut()
-                        .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
-                    // Prepare DAG
-                    let a = u16::from(action.program_graph_id()) as usize;
-                    let node_a = dag_ids[a];
-                    restricted_ample.ones().for_each(|b| {
-                        if b != a {
-                            let _ = dag
-                                .try_update_edge(node_a, dag_ids[b], ())
-                                .expect("edge must be valid");
-                        }
-                    });
-                    // Continue execution of same TS and oracle
-                    continue;
-                } else if run.is_waiting() {
-                    run.time_tick(&mut oracle);
-                    amples
-                        .iter_mut()
-                        .for_each(|(_set, invalidate)| *invalidate = true);
-                    // Continue execution of same TS and oracle
-                    continue;
-                }
             }
 
-            // Close current tree branch exploration and pop next one (if any)
-            if let Some((
+            // Find most suitable ample set
+            if undetermined && !restricted_ample.is_clear() {
+                let mut transitions = restricted_ample.ones().flat_map(|b| {
+                    run.possible_transitions_pg(PgId(b as PgIndex))
+                        .unwrap()
+                        .flat_map(|(action, posts)| {
+                            posts
+                                .multi_cartesian_product()
+                                .map(move |posts| (action, posts))
+                        })
+                });
+
+                // NOTE: for optimization, avoid pushing and popping first execution branch into/out of stack
+                // and do not add new node to stack if that is the only branch
+                // There must be active transitions because we checked earlier
+                let (action, posts) = transitions.next().expect("valid transition");
+                let transitions = transitions.collect::<Vec<_>>();
+                if !transitions.is_empty() {
+                    executions_stack.push((
+                        run.clone(),
+                        dag.clone(),
+                        amples.clone(),
+                        transitions,
+                        restricted_ample.clone(),
+                        oracle.clone(),
+                    ));
+                }
+                bump.reset();
+                let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
+                let action_pg_idx = u16::from(action.program_graph_id()) as usize;
+                // NOTE: Ample sets, in this case, are closed under intersection,
+                // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
+                // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
+                amples
+                    .iter_mut()
+                    .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
+                // Prepare DAG
+                let a = u16::from(action.program_graph_id()) as usize;
+                let node_a = dag_ids[a];
+                restricted_ample.ones().for_each(|b| {
+                    if b != a {
+                        let _ = dag
+                            .try_update_edge(node_a, dag_ids[b], ())
+                            .expect("edge must be valid");
+                    }
+                });
+            } else if undetermined && run.is_waiting() {
+                run.time_tick(&mut oracle);
+                amples
+                    .iter_mut()
+                    .for_each(|(_set, invalidate)| *invalidate = true);
+            } else if oracle.final_output_guarantees().any(|b| !b) {
+                // Branch terminates with property violated
+                trace!("run terminates in {:?}", start_time.elapsed());
+                return Some(Vec::from_iter(oracle.final_output_guarantees()));
+            } else if let Some((
                 branch_run,
                 branch_dag,
                 branch_amples,
@@ -554,32 +550,8 @@ impl TransitionSystem {
                 branch_oracle,
             )) = executions_stack.last_mut()
             {
-                if let Some((action, posts)) = actions.pop() {
-                    run = branch_run.clone();
-                    dag.clone_from(branch_dag);
-                    amples.clone_from(branch_amples);
-                    restricted_ample.clone_from(branch_restricted_ample);
-                    oracle = branch_oracle.clone();
-                    let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
-                    // Update DAG
-                    let action_pg_idx = u16::from(action.program_graph_id()) as usize;
-                    // NOTE: Ample sets, in this case, are closed under intersection,
-                    // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
-                    // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
-                    amples
-                        .iter_mut()
-                        .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
-                    // Prepare DAG
-                    let a = u16::from(action.program_graph_id()) as usize;
-                    let node_a = dag_ids[a];
-                    restricted_ample.ones().for_each(|b| {
-                        if b != a {
-                            let _ = dag
-                                .try_update_edge(node_a, dag_ids[b], ())
-                                .expect("edge must be valid");
-                        }
-                    });
-                } else {
+                let (action, posts) = actions.pop().expect("no empty sets of actions");
+                if actions.is_empty() {
                     let (
                         branch_run,
                         branch_dag,
@@ -593,10 +565,34 @@ impl TransitionSystem {
                     amples = branch_amples;
                     restricted_ample = branch_restricted_ample;
                     oracle = branch_oracle;
+                } else {
+                    run = branch_run.clone();
+                    dag.clone_from(branch_dag);
+                    amples.clone_from(branch_amples);
+                    restricted_ample.clone_from(branch_restricted_ample);
+                    oracle = branch_oracle.clone();
                 }
+                let _event = run.transition(&mut oracle, action, &posts, &bump).unwrap();
+                let action_pg_idx = u16::from(action.program_graph_id()) as usize;
+                // NOTE: Ample sets, in this case, are closed under intersection,
+                // because A = ⋃ {Ample(a) | a ∈ A} for every ample set A
+                // so A ∩ B = ⋃ {Ample(a) | a ∈ A ∩ B} is an ample set.
+                amples
+                    .iter_mut()
+                    .for_each(|(set, invalidate)| *invalidate |= set.contains(action_pg_idx));
+                // Prepare DAG
+                let a = u16::from(action.program_graph_id()) as usize;
+                let node_a = dag_ids[a];
+                restricted_ample.ones().for_each(|b| {
+                    if b != a {
+                        let _ = dag
+                            .try_update_edge(node_a, dag_ids[b], ())
+                            .expect("edge must be valid");
+                    }
+                });
             } else {
                 // Model execution terminates
-                assert!(executions_stack.is_empty(),);
+                assert!(executions_stack.is_empty());
                 trace!("run terminates in {:?}", start_time.elapsed());
                 return Some(Vec::from_iter(oracle.final_output_guarantees()));
             }
