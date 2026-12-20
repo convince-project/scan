@@ -646,19 +646,19 @@ mod test {
             Scheduler::Uniform,
         )
         .expect("run experiment");
-        // ts.experiment::<_, DummyTracer>(
-        //     oracle,
-        //     None,
-        //     AtomicBool::new(true).into(),
-        //     Scheduler::Exhaustive,
-        // )
-        // .expect("run experiment");
-        // ts.experiment::<_, DummyTracer>(
-        //     oracle,
-        //     None,
-        //     AtomicBool::new(true).into(),
-        //     Scheduler::Priority,
-        // )
-        // .expect("run experiment");
+        ts.experiment::<_, DummyTracer>(
+            oracle,
+            None,
+            AtomicBool::new(true).into(),
+            Scheduler::Exhaustive,
+        )
+        .expect("run experiment");
+        ts.experiment::<_, DummyTracer>(
+            oracle,
+            None,
+            AtomicBool::new(true).into(),
+            Scheduler::Priority,
+        )
+        .expect("run experiment");
     }
 }

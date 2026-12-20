@@ -67,13 +67,6 @@ fn elif() {
 
 fn test(path: &Path) {
     let (scan, ..) = scan_scxml::load(path, &[], &[], true).expect("load model");
-    match scan {
-        scan_scxml::ScxmlScan::Pmtl(scan) => {
-            scan.adaptive(0.95, 0.01, scan_core::Scheduler::Uniform, true)
-        }
-        scan_scxml::ScxmlScan::Ctl(scan) => {
-            scan.adaptive(0.95, 0.01, scan_core::Scheduler::Uniform, true)
-        }
-    }
-    .expect("run verification");
+    scan.adaptive(0.95, 0.01, scan_core::Scheduler::Uniform, true)
+        .expect("run verification");
 }
