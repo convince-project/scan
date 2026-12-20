@@ -12,17 +12,18 @@ use std::path::Path;
 
 pub use builder::ScxmlModel;
 use log::info;
-pub use scan_core;
-use scan_core::Scan;
+pub use scan_core::Scan;
 use scan_pmtl::PmtlOracle;
 pub use tracer::TracePrinter;
+
+pub type ScxmlScan = Scan<PmtlOracle>;
 
 pub fn load(
     path: &Path,
     properties: &[String],
     assumes: &[String],
     all_properties: bool,
-) -> anyhow::Result<(Scan<PmtlOracle>, ScxmlModel)> {
+) -> anyhow::Result<(ScxmlScan, ScxmlModel)> {
     let time = std::time::Instant::now();
     info!(target: "parser", "parse SCXML model");
     let parser = parser::Parser::parse(path)?;
@@ -30,9 +31,7 @@ pub fn load(
 
     let time = std::time::Instant::now();
     info!(target: "build", "building SCXML model");
-    let (cs, oracle, model) =
-        builder::ModelBuilder::build(parser, properties, assumes, all_properties)?;
+    let (scan, model) = builder::ModelBuilder::build(parser, properties, assumes, all_properties)?;
     info!("building model completed in {:?}", time.elapsed());
-    let scan = Scan::new(cs, oracle);
     Ok((scan, model))
 }

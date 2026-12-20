@@ -36,7 +36,9 @@ impl MtlOracle {
 }
 
 impl Oracle for MtlOracle {
-    fn update_state(&mut self, state: &[bool]) {
+    fn update(&mut self, state: &[bool], time: u32) {
+        assert!(self.time <= time);
+        self.time = time;
         self.guarantees
             .iter_mut()
             .chain(self.assumes.iter_mut())
@@ -94,9 +96,5 @@ impl Oracle for MtlOracle {
         self.guarantees
             .iter()
             .map(|(exp, opt)| opt.unwrap_or_else(|| matches!(exp, Mtl::Always(_) | Mtl::Atom(_))))
-    }
-
-    fn update_time(&mut self, time: Time) {
-        self.time = time;
     }
 }
